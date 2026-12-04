@@ -1,0 +1,26 @@
+{:candidates [
+ {:score 1.0
+  :language "csharp"
+  :left {:file "src/Sample/Services/Big.A.cs", :start-line 3, :end-line 22}
+  :right {:file "src/Sample/Services/Big.B.cs", :start-line 3, :end-line 22}
+  :left-nodes 44
+  :right-nodes 44}
+ {:score 1.0
+  :language "csharp"
+  :left {:file "src/Sample/Services/Big.A.cs", :start-line 5, :end-line 21}
+  :right {:file "src/Sample/Services/Big.B.cs", :start-line 5, :end-line 21}
+  :left-nodes 41
+  :right-nodes 41}
+ {:score 0.945945945946
+  :language "csharp"
+  :left {:file "src/Sample/Services/Big.A.cs", :start-line 3, :end-line 22}
+  :right {:file "src/Sample/Services/Big.B.cs", :start-line 5, :end-line 21}
+  :left-nodes 44
+  :right-nodes 41}
+ {:score 0.945945945946
+  :language "csharp"
+  :left {:file "src/Sample/Services/Big.A.cs", :start-line 5, :end-line 21}
+  :right {:file "src/Sample/Services/Big.B.cs", :start-line 3, :end-line 22}
+  :left-nodes 41
+  :right-nodes 44}
+]}

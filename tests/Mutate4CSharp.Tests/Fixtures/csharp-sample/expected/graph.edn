@@ -1,0 +1,25 @@
+{:classes [
+ {:id :Models.Box, :name "Box", :ns "Demo.Models.Box", :lang :csharp, :file "src/Sample/Models/Box.cs", :ops [{:name "Set", :text "Set"} {:name "Get", :text "Get"}]}
+ {:id :Models.Order, :name "Order", :ns "Demo.Models.Order", :lang :csharp, :file "src/Sample/Models/Order.cs", :ops [{:name "Add", :text "Add"} {:name "get_Total", :text "get_Total"} {:name "IsLarge", :text "IsLarge"} {:name "Unused", :text "Unused"}]}
+ {:id :Models.Order.Line, :name "Line", :ns "Demo.Models.Order.Line", :lang :csharp, :file "src/Sample/Models/Order.cs", :ops [{:name "Describe", :text "Describe"}]}
+ {:id :Models.Outer, :name "Outer", :ns "Demo.Models.Outer", :lang :csharp, :file "src/Sample/Models/Box.cs"}
+ {:id :Models.Outer.Inner, :name "Inner", :ns "Demo.Models.Outer.Inner", :lang :csharp, :file "src/Sample/Models/Box.cs", :ops [{:name "Echo", :text "Echo"}]}
+ {:id :Models.PriorityOrder, :name "PriorityOrder", :ns "Demo.Models.PriorityOrder", :lang :csharp, :file "src/Sample/Models/PriorityOrder.cs", :ops [{:name "Boost", :text "Boost"}]}
+ {:id :Models.Status, :name "Status", :ns "Demo.Models.Status", :lang :csharp, :file "src/Sample/Models/Status.cs", :stereotype :enumeration}
+ {:id :Services.Big, :name "Big", :ns "Demo.Services.Big", :lang :csharp, :file "src/Sample/Services/Big.A.cs", :ops [{:name "First", :text "First"} {:name "Second", :text "Second"}]}
+ {:id :Services.DoubleHandler, :name "DoubleHandler", :ns "Demo.Services.DoubleHandler", :lang :csharp, :file "src/Sample/Services/Handler.cs", :ops [{:name "Handle", :text "Handle"}]}
+ {:id :Services.Handler, :name "Handler", :ns "Demo.Services.Handler", :lang :csharp, :file "src/Sample/Services/Handler.cs", :stereotype :abstract, :ops [{:name "Handle", :text "Handle"} {:name "Run", :text "Run"}]}
+ {:id :Services.IRepo, :name "IRepo", :ns "Demo.Services.IRepo", :lang :csharp, :file "src/Sample/Services/IRepo.cs", :stereotype :interface, :ops [{:name "Save", :text "Save"}]}
+ {:id :Services.SqlRepo, :name "SqlRepo", :ns "Demo.Services.SqlRepo", :lang :csharp, :file "src/Sample/Services/SqlRepo.cs", :ops [{:name "Save", :text "Save"}]}
+ {:id :System.Text, :name "System.Text", :ns "System.Text", :foreign true}
+ {:id :Util, :name "Util", :ns "Util", :lang :csharp, :file "src/Sample/Util.cs", :ops [{:name "Clamp", :text "Clamp"}]}
+]
+:edges [
+ {:from :Models.Order, :to :Models.Status, :kind :dependency}
+ {:from :Models.PriorityOrder, :to :Models.Order, :kind :inheritance}
+ {:from :Services.DoubleHandler, :to :Services.Handler, :kind :inheritance}
+ {:from :Services.IRepo, :to :Models.Order, :kind :dependency}
+ {:from :Services.SqlRepo, :to :Models.Order, :kind :dependency}
+ {:from :Services.SqlRepo, :to :Services.IRepo, :kind :implements}
+ {:from :Services.SqlRepo, :to :System.Text, :kind :dependency}
+]}

@@ -1,39 +1,38 @@
 namespace Microsoft.Mutate4CSharp.Tests;
 
 using Microsoft.Mutate4CSharp;
+using Microsoft.Mutate4CSharp.Analysis;
 using Microsoft.Mutate4CSharp.Cli;
-using Microsoft.Mutate4CSharp.Manifest;
 using Microsoft.Mutate4CSharp.Model;
 using Microsoft.Mutate4CSharp.Selection;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
-/// Exercises <see cref="DifferentialSelector"/> across the spec §8 selection states — no manifest,
-/// an unchanged module, a changed module, <c>--since-last-run</c>, <c>--mutate-all</c>, and
-/// <c>--lines</c> — plus the S3 <c>file:</c> fallback conservative-select adaptation. There is no
-/// dedicated Java oracle (these strings surface through S5/S6), so the expectations are grounded in
-/// mutate4java's <c>DifferentialSelector.select</c> control flow.
+/// Exercises snapshot-based per-site differential selection (<see cref="DifferentialSelector"/>)
+/// across all specified states: no snapshot, unchanged killed sites skipped, previously survived
+/// sites retried, changed/new forms rerun, <c>--since-last-run</c>, <c>--mutate-all</c>,
+/// <c>--lines</c>, overloaded methods, and <see cref="DifferentialSelector.ChangedScopeIds"/>.
 /// </summary>
 public sealed class DifferentialSelectorTests : IDisposable
 {
-    private readonly ManifestSupport _manifestSupport = new();
     private readonly string _tempDir;
     private readonly string _sourceFile;
+    private readonly SnapshotStore _store = new();
     private readonly DifferentialSelector _selector;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="DifferentialSelectorTests"/> class, creating a
-    /// per-test temporary directory and a selector over a real <see cref="ManifestSupport"/>.
+    /// Initializes a new instance of the <see cref="DifferentialSelectorTests"/> class.
     /// </summary>
     public DifferentialSelectorTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), "m4cs-diffsel-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
         _sourceFile = Path.Combine(_tempDir, "Sample.cs");
-        _selector = new DifferentialSelector(_manifestSupport);
+        _selector = new DifferentialSelector(_tempDir, _store);
     }
 
     /// <summary>
-    /// Deletes the per-test temporary directory.
+    /// Deletes the temporary directory.
     /// </summary>
     public void Dispose()
     {
@@ -45,17 +44,21 @@ public sealed class DifferentialSelectorTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>No embedded manifest selects every site and is reported non-differential.</summary>
+    /// <summary>No prior snapshot selects every site and reports non-differential.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void NoManifestSelectsAllSites()
+    public void NoSnapshotSelectsAllSites()
     {
-        WriteSourceWithoutManifest();
-        SourceAnalysis analysis = Analysis(
-            "MOD",
-            [Scope("s1", "h1")],
-            SiteIn(5, "s1"),
-            SiteIn(9, "s1"));
+        SourceAnalysis analysis = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Truthy() => true;
+                public bool Same(int a, int b) => a == b;
+            }
+            """);
 
         DifferentialSelection selection = _selector.Select(_sourceFile, Args(), analysis);
 
@@ -64,22 +67,24 @@ public sealed class DifferentialSelectorTests : IDisposable
         selection.ManifestExists.Should().BeFalse();
         selection.ModuleHashChanged.Should().BeFalse();
         selection.TotalMutationSites.Should().Be(2);
-        selection.ChangedMutationSites.Should().Be(0);
-        selection.DifferentialSurfaceArea.Should().Be(0);
-        selection.ManifestViolatingSurfaceArea.Should().Be(0);
     }
 
-    /// <summary>A manifest with an unchanged module hash selects nothing.</summary>
+    /// <summary>Unchanged forms whose sites were all killed skip every site.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void ManifestUnchangedModuleSelectsNothing()
+    public void UnchangedKilledSitesAreSkipped()
     {
-        WriteManifest("MOD", Scope("s1", "h1"));
-        SourceAnalysis analysis = Analysis(
-            "MOD",
-            [Scope("s1", "h1")],
-            SiteIn(5, "s1"),
-            SiteIn(9, "s1"));
+        SourceAnalysis analysis = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Truthy() => true;
+                public bool Same(int a, int b) => a == b;
+            }
+            """);
+        SaveRun(analysis, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
 
         DifferentialSelection selection = _selector.Select(_sourceFile, Args(), analysis);
 
@@ -87,32 +92,72 @@ public sealed class DifferentialSelectorTests : IDisposable
         selection.UnchangedModule.Should().BeTrue();
         selection.ManifestExists.Should().BeTrue();
         selection.ModuleHashChanged.Should().BeFalse();
-        selection.TotalMutationSites.Should().Be(2);
-        selection.ChangedMutationSites.Should().Be(0);
     }
 
     /// <summary>
-    /// A changed module hash selects only the sites in changed scopes — the union of unregistered
-    /// (new) and manifest-violating (registered but re-hashed) scopes — and reports each surface area.
+    /// In an unchanged form with one killed site and one previously surviving site, only the
+    /// survivor is re-selected while the killed site is skipped.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void ManifestChangedHashSelectsOnlyChangedScopeSites()
+    public void UnchangedFormRetriesPreviousSurvivorAndSkipsKilledSite()
     {
-        WriteManifest("OLD", Scope("s1", "h1-old"), Scope("s2", "h2"));
-        MutationSite inViolation = SiteIn(5, "s1");
-        MutationSite inUnchanged = SiteIn(8, "s2");
-        MutationSite inUnregistered = SiteIn(12, "s3");
-        SourceAnalysis analysis = Analysis(
-            "NEW",
-            [Scope("s1", "h1-new"), Scope("s2", "h2"), Scope("s3", "h3")],
-            inViolation,
-            inUnchanged,
-            inUnregistered);
+        SourceAnalysis analysis = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Both(int a) => a > 0 && a == 1;
+            }
+            """);
+        SaveRun(
+            analysis,
+            CliArgumentsParser.Parse(["Sample.cs"]),
+            killedPredicate: site => site.OriginalText == ">");
 
         DifferentialSelection selection = _selector.Select(_sourceFile, Args(), analysis);
 
-        selection.Selected.Should().Equal(inViolation, inUnregistered);
+        selection.UnchangedModule.Should().BeFalse();
+        selection.ManifestExists.Should().BeTrue();
+        selection.ModuleHashChanged.Should().BeFalse();
+        selection.Selected.Select(s => s.OriginalText).Should().Equal(["&&", "0", "==", "1"]);
+    }
+
+    /// <summary>
+    /// Changed and new forms select all their sites while unchanged killed forms remain skipped.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void ChangedAndNewFormsAreSelectedWhileUnchangedKilledFormIsSkipped()
+    {
+        SourceAnalysis baseline = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Same(int a, int b) => a == b;
+                public bool Truthy() => true;
+            }
+            """);
+        SaveRun(baseline, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
+
+        SourceAnalysis updated = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Same(int a, int b) => a == b;
+                public bool Truthy() => false;
+                public bool BrandNew() => true;
+            }
+            """);
+
+        DifferentialSelection selection = _selector.Select(_sourceFile, Args(), updated);
+
+        selection.Selected.Select(s => s.FormId).Should().Equal(["defn/Truthy", "defn/BrandNew"]);
         selection.UnchangedModule.Should().BeFalse();
         selection.ManifestExists.Should().BeTrue();
         selection.ModuleHashChanged.Should().BeTrue();
@@ -123,162 +168,214 @@ public sealed class DifferentialSelectorTests : IDisposable
     }
 
     /// <summary>
-    /// <c>--lines</c> without <c>--since-last-run</c> short-circuits to non-differential selection
-    /// (every site), deferring the line narrowing to <see cref="LineFilter"/>.
+    /// <c>--lines</c> without <c>--since-last-run</c> bypasses differential filtering.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void LinesWithoutSinceLastRunSelectsAllSites()
     {
-        WriteManifest("OLD", Scope("s1", "h1-old"));
-        SourceAnalysis analysis = Analysis(
-            "NEW",
-            [Scope("s1", "h1-new")],
-            SiteIn(5, "s1"),
-            SiteIn(9, "s1"));
+        SourceAnalysis analysis = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Truthy() => true;
+            }
+            """);
+        SaveRun(analysis, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
 
         DifferentialSelection selection =
             _selector.Select(_sourceFile, Args(lines: new HashSet<int> { 5 }), analysis);
 
         selection.Selected.Should().Equal(analysis.Sites);
-        selection.UnchangedModule.Should().BeFalse();
         selection.ManifestExists.Should().BeFalse();
     }
 
     /// <summary>
-    /// <c>--since-last-run</c> overrides the <c>--lines</c> short-circuit and applies differential
-    /// selection, narrowing to the changed-scope sites.
+    /// <c>--since-last-run</c> with <c>--lines</c> applies snapshot differential selection.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void SinceLastRunWithLinesAppliesDifferentialSelection()
+    public void SinceLastRunWithLinesAppliesSnapshotSelection()
     {
-        WriteManifest("OLD", Scope("s1", "h1-old"), Scope("s2", "h2"));
-        MutationSite changed = SiteIn(5, "s1");
-        MutationSite unchanged = SiteIn(8, "s2");
-        SourceAnalysis analysis = Analysis(
-            "NEW",
-            [Scope("s1", "h1-new"), Scope("s2", "h2")],
-            changed,
-            unchanged);
+        SourceAnalysis baseline = WriteAndAnalyze(
+            """
+            namespace Demo;
 
-        DifferentialSelection selection =
-            _selector.Select(_sourceFile, Args(sinceLastRun: true, lines: new HashSet<int> { 5 }), analysis);
+            public class Sample
+            {
+                public bool Same(int a, int b) => a == b;
+                public bool Truthy() => true;
+            }
+            """);
+        SaveRun(baseline, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
 
-        selection.Selected.Should().Equal(changed);
+        SourceAnalysis updated = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Same(int a, int b) => a == b;
+                public bool Truthy() => false;
+            }
+            """);
+
+        DifferentialSelection selection = _selector.Select(
+            _sourceFile, Args(sinceLastRun: true, lines: new HashSet<int> { 6 }), updated);
+
+        selection.Selected.Should().ContainSingle().Which.FormId.Should().Be("defn/Truthy");
         selection.ManifestExists.Should().BeTrue();
-        selection.ModuleHashChanged.Should().BeTrue();
     }
 
     /// <summary>
-    /// <c>--mutate-all</c> selects every site and reports the run as non-differential even when a
-    /// manifest exists — mutate4java's <c>notDifferential</c> hardcodes the manifest flags to
-    /// <see langword="false"/>.
+    /// <c>--mutate-all</c> ignores snapshots and selects every site.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void MutateAllSelectsAllSitesAndReportsManifestAbsent()
+    public void MutateAllIgnoresSnapshots()
     {
-        WriteManifest("OLD", Scope("s1", "h1-old"));
-        SourceAnalysis analysis = Analysis(
-            "NEW",
-            [Scope("s1", "h1-new")],
-            SiteIn(5, "s1"),
-            SiteIn(9, "s1"));
+        SourceAnalysis analysis = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Truthy() => true;
+            }
+            """);
+        SaveRun(analysis, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
 
         DifferentialSelection selection = _selector.Select(_sourceFile, Args(mutateAll: true), analysis);
 
         selection.Selected.Should().Equal(analysis.Sites);
-        selection.UnchangedModule.Should().BeFalse();
         selection.ManifestExists.Should().BeFalse();
-        selection.ModuleHashChanged.Should().BeFalse();
-        selection.ChangedMutationSites.Should().Be(0);
-    }
-
-    /// <summary>
-    /// The S3 adaptation: a synthetic <c>file:</c> fallback site carries no manifest scope, so it is
-    /// conservative-selected (treated as changed) alongside the genuinely changed scope rather than
-    /// silently dropped.
-    /// </summary>
-    [Fact]
-    [Trait("type", "UnitTests")]
-    public void FileFallbackSiteIsConservativeSelectedAlongsideChangedScope()
-    {
-        WriteManifest("OLD", Scope("s1", "h1-old"));
-        MutationSite inChangedScope = SiteIn(5, "s1");
-        MutationSite topLevel = SiteIn(2, "file:Sample.cs");
-        SourceAnalysis analysis = Analysis(
-            "NEW",
-            [Scope("s1", "h1-new")],
-            inChangedScope,
-            topLevel);
-
-        DifferentialSelection selection = _selector.Select(_sourceFile, Args(), analysis);
-
-        selection.Selected.Should().Contain(topLevel);
-        selection.Selected.Should().Contain(inChangedScope);
         selection.UnchangedModule.Should().BeFalse();
     }
 
     /// <summary>
-    /// The <c>file:</c> fallback site is conservative-selected even when the module hash is otherwise
-    /// unchanged — the module hash excludes top-level statements, so the selector cannot prove they
-    /// are unchanged and never reports the module unchanged while such a site is outstanding.
+    /// Overloaded methods sharing <c>defn/Add</c> keep independent hash matching: modifying one
+    /// overload leaves the unchanged killed overload skipped.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void FileFallbackSiteIsConservativeSelectedEvenWhenModuleUnchanged()
+    public void OverloadedMethodsMatchByIndependentHashes()
     {
-        WriteManifest("MOD", Scope("s1", "h1"));
-        MutationSite topLevel = SiteIn(2, "file:Sample.cs");
-        SourceAnalysis analysis = Analysis(
-            "MOD",
-            [Scope("s1", "h1")],
-            topLevel);
+        SourceAnalysis baseline = WriteAndAnalyze(
+            """
+            namespace Demo;
 
-        DifferentialSelection selection = _selector.Select(_sourceFile, Args(), analysis);
+            public class Calc
+            {
+                public int Add(int a) => a + 1;
+                public int Add(int a, int b) => a + b;
+            }
+            """);
+        SaveRun(baseline, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
 
-        selection.Selected.Should().Equal(topLevel);
-        selection.UnchangedModule.Should().BeFalse();
-        selection.ManifestExists.Should().BeTrue();
+        SourceAnalysis updated = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Calc
+            {
+                public int Add(int a) => a + 1;
+                public int Add(int a, int b) => a - b;
+            }
+            """);
+
+        DifferentialSelection selection = _selector.Select(_sourceFile, Args(), updated);
+
+        selection.Selected.Should().ContainSingle().Which.OriginalText.Should().Be("-");
     }
 
     /// <summary>
-    /// <see cref="DifferentialSelector.ChangedScopeIds"/> returns the union of the unregistered and
-    /// manifest-violating scope ids — the scan mode's <c>*</c> markers.
+    /// Adding a new overload of an existing member name classifies the new form as new (not
+    /// modified) while the unchanged prior overload stays skipped.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void ChangedScopeIdsReturnsUnionOfUnregisteredAndViolations()
+    public void NewlyAddedOverloadCountsAsNewNotModified()
     {
-        WriteManifest("OLD", Scope("s1", "h1-old"), Scope("s2", "h2"));
-        SourceAnalysis analysis = Analysis(
-            "NEW",
-            [Scope("s1", "h1-new"), Scope("s2", "h2"), Scope("s3", "h3")],
-            SiteIn(5, "s1"));
+        SourceAnalysis baseline = WriteAndAnalyze(
+            """
+            namespace Demo;
 
-        IReadOnlySet<string> changed = _selector.ChangedScopeIds(_sourceFile, analysis);
+            public class Calc
+            {
+                public int Add(int a) => a + 1;
+            }
+            """);
+        SaveRun(baseline, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
 
-        changed.Should().BeEquivalentTo(["s1", "s3"]);
+        SourceAnalysis updated = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Calc
+            {
+                public int Add(int a) => a + 1;
+                public int Add(int a, int b) => a + b;
+            }
+            """);
+
+        DifferentialSelection selection = _selector.Select(_sourceFile, Args(), updated);
+
+        selection.Selected.Should().ContainSingle().Which.OriginalText.Should().Be("+");
+        selection.Selected.Should().ContainSingle().Which.FormId.Should().Be("defn/Add");
+        selection.DifferentialSurfaceArea.Should().Be(1);
+        selection.ManifestViolatingSurfaceArea.Should().Be(0);
+        selection.ChangedMutationSites.Should().Be(1);
+        selection.ModuleHashChanged.Should().BeTrue();
+        selection.UnchangedModule.Should().BeFalse();
     }
 
-    private static MutationScope Scope(string id, string semanticHash)
+    /// <summary>
+    /// <see cref="DifferentialSelector.ChangedScopeIds"/> returns scope ids belonging to new or
+    /// changed forms for <c>--scan</c>.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void ChangedScopeIdsMarksSitesInChangedAndNewForms()
     {
-        return new MutationScope(id, "method", 1, 10, semanticHash);
+        SourceAnalysis baseline = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Truthy() => true;
+                public bool Same(int a, int b) => a == b;
+            }
+            """);
+        SaveRun(baseline, CliArgumentsParser.Parse(["Sample.cs"]), killedPredicate: _ => true);
+
+        SourceAnalysis updated = WriteAndAnalyze(
+            """
+            namespace Demo;
+
+            public class Sample
+            {
+                public bool Truthy() => false;
+                public bool Same(int a, int b) => a == b;
+                public bool Added() => true;
+            }
+            """);
+
+        IReadOnlySet<string> changed = _selector.ChangedScopeIds(_sourceFile, updated);
+
+        changed.Should().BeEquivalentTo(
+        [
+            updated.Sites[0].ScopeId,
+            updated.Sites[2].ScopeId,
+        ]);
     }
 
-    private MutationSite SiteIn(int line, string scopeId)
-    {
-        return new MutationSite(_sourceFile, line, 0, 1, "==", "!=", "replace == with !=", scopeId, "method", 1, 10);
-    }
-
-    private static SourceAnalysis Analysis(
-        string moduleHash, IReadOnlyList<MutationScope> scopes, params MutationSite[] sites)
-    {
-        return new SourceAnalysis("// generated test source\n", sites, scopes, moduleHash);
-    }
-
-    private static CliArguments Args(bool mutateAll = false, bool sinceLastRun = false, IReadOnlySet<int>? lines = null)
+    private static CliArguments Args(
+        bool mutateAll = false,
+        bool sinceLastRun = false,
+        IReadOnlySet<int>? lines = null)
     {
         return CliArgumentsParser.Parse(["Sample.cs"]) with
         {
@@ -288,14 +385,22 @@ public sealed class DifferentialSelectorTests : IDisposable
         };
     }
 
-    private void WriteSourceWithoutManifest()
+    private SourceAnalysis WriteAndAnalyze(string source)
     {
-        File.WriteAllText(_sourceFile, "// generated test source\n");
+        File.WriteAllText(_sourceFile, source);
+        return new MutationCatalog().Analyze(_sourceFile);
     }
 
-    private void WriteManifest(string moduleHash, params MutationScope[] scopes)
+    private void SaveRun(
+        SourceAnalysis analysis,
+        CliArguments parsed,
+        Func<MutationSite, bool> killedPredicate)
     {
-        DifferentialManifest manifest = new(1, moduleHash, scopes);
-        _manifestSupport.Write(_sourceFile, "// generated test source\n", manifest);
+        List<MutationResult> results =
+        [
+            .. analysis.Sites.Select((site, index) =>
+                new MutationResult(site, killedPredicate(site), 5, false, index, analysis.Sites.Count)),
+        ];
+        new SnapshotBuilder(_store).WriteRunSnapshot(_tempDir, _sourceFile, analysis, parsed, results);
     }
 }

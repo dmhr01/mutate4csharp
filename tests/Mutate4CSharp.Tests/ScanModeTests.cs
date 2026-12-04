@@ -1,26 +1,23 @@
 namespace Microsoft.Mutate4CSharp.Tests;
 
 using Microsoft.Mutate4CSharp;
+using Microsoft.Mutate4CSharp.Analysis;
 using Microsoft.Mutate4CSharp.Cli;
-using Microsoft.Mutate4CSharp.Manifest;
 using Microsoft.Mutate4CSharp.Model;
 using Microsoft.Mutate4CSharp.Selection;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
-/// Integration test for <see cref="ScanMode"/>, which composes the line filter, differential
-/// selector, and scan formatter. Confirms the adapted signature (source file + analysis instead of
-/// the engine's execution context) wires the pieces so line filtering narrows the sites and changed
-/// scopes flow through as <c>* </c> markers.
+/// Integration test for <see cref="ScanMode"/>: line-filters sites, marks forms differing from the
+/// EDN snapshots with <c>* </c>, and writes neither snapshots nor source changes.
 /// </summary>
 public sealed class ScanModeTests : IDisposable
 {
-    private readonly ManifestSupport _manifestSupport = new();
     private readonly string _tempDir;
     private readonly string _sourceFile;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ScanModeTests"/> class, creating a per-test
-    /// temporary directory used as both the workspace root and the target file's location.
+    /// Initializes a new instance of the <see cref="ScanModeTests"/> class.
     /// </summary>
     public ScanModeTests()
     {
@@ -30,7 +27,7 @@ public sealed class ScanModeTests : IDisposable
     }
 
     /// <summary>
-    /// Deletes the per-test temporary directory.
+    /// Deletes the temporary directory.
     /// </summary>
     public void Dispose()
     {
@@ -43,34 +40,42 @@ public sealed class ScanModeTests : IDisposable
     }
 
     /// <summary>
-    /// With <c>--lines 5</c> the scan renders only the line-5 site, marked <c>* </c> because its scope
-    /// differs from the embedded manifest.
+    /// With <c>--lines 5</c> the scan renders only the line-5 site, marked <c>* </c> because its form
+    /// differs from the snapshot, without modifying snapshots on disk.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void RendersLineFilteredScanWithChangedScopeMarker()
+    public void RendersLineFilteredScanWithChangedFormMarkerWithoutWritingSnapshots()
     {
-        DifferentialManifest manifest = new(1, "OLD", [new MutationScope("s1", "method", 1, 10, "h1-old")]);
-        _manifestSupport.Write(_sourceFile, "// generated test source\n", manifest);
-        SourceAnalysis analysis = new(
-            "// generated test source\n",
-            [Site(5, "replace + with -"), Site(9, "replace == with !=")],
-            [new MutationScope("s1", "method", 1, 10, "h1-new")],
-            "NEW");
+        SnapshotStore store = new();
+        File.WriteAllText(
+            _sourceFile,
+            "namespace Demo;\n\npublic class Sample\n{\n    public int First(int a) => a + 1;\n    public int Second(int a) => a == 0 ? 1 : 0;\n}\n");
+        SourceAnalysis baseline = new MutationCatalog().Analyze(_sourceFile);
+        new SnapshotBuilder(store).UpdateManifestSnapshots(_tempDir, _sourceFile, baseline);
+
+        string snapshotPath = SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample");
+        string beforeSnapshot = File.ReadAllText(snapshotPath);
+
+        string modifiedSource =
+            "namespace Demo;\n\npublic class Sample\n{\n    public int First(int a) => a - 1;\n    public int Second(int a) => a == 0 ? 1 : 0;\n}\n";
+        File.WriteAllText(_sourceFile, modifiedSource);
+        SourceAnalysis current = new MutationCatalog().Analyze(_sourceFile);
+
         ScanMode scanMode = new(
-            new DifferentialSelector(_manifestSupport), new ScanReportFormatter(_tempDir), new LineFilter());
+            new DifferentialSelector(_tempDir, store),
+            new ScanReportFormatter(_tempDir),
+            new LineFilter());
         CliArguments parsed = CliArgumentsParser.Parse(["Sample.cs"]) with { Lines = new HashSet<int> { 5 } };
 
-        string report = scanMode.Render(parsed, _sourceFile, analysis);
+        string report = scanMode.Render(parsed, _sourceFile, current);
 
         report.Should().Be(
-            "Scan: 1 mutation sites in Sample.cs\n"
-            + "* Sample.cs:5 replace + with -\n"
+            "Scan: 2 mutation sites in Sample.cs\n"
+            + "* Sample.cs:5 replace - with +\n"
+            + "* Sample.cs:5 replace 1 with 0\n"
             + "* indicates a scope that differs from the embedded manifest.\n");
-    }
-
-    private MutationSite Site(int line, string description)
-    {
-        return new MutationSite(_sourceFile, line, 0, 1, "a", "b", description, "s1", "method", 1, 10);
+        File.ReadAllText(snapshotPath).Should().Be(beforeSnapshot);
+        File.ReadAllText(_sourceFile).Should().Be(modifiedSource);
     }
 }

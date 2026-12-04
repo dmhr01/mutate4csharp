@@ -4,7 +4,7 @@ using System.Globalization;
 
 /// <summary>
 /// A single mutation site: the source location and text span to replace, the replacement text, a
-/// human-readable description, and the enclosing scope metadata.
+/// human-readable description, the enclosing scope metadata, and the owning EDN form identity.
 /// </summary>
 /// <param name="File">The source file path.</param>
 /// <param name="LineNumber">The 1-based line number of the site.</param>
@@ -17,6 +17,9 @@ using System.Globalization;
 /// <param name="ScopeKind">The enclosing scope kind.</param>
 /// <param name="ScopeStartLine">The 1-based start line of the enclosing scope.</param>
 /// <param name="ScopeEndLine">The 1-based end line of the enclosing scope.</param>
+/// <param name="FormKey">The unique per-file declaration key of the owning form.</param>
+/// <param name="FormNamespace">The dotted enclosing type namespace of the owning form.</param>
+/// <param name="FormId">The EDN form identifier of the owning form.</param>
 public sealed record MutationSite(
     string File,
     int LineNumber,
@@ -28,7 +31,10 @@ public sealed record MutationSite(
     string ScopeId,
     string ScopeKind,
     int ScopeStartLine,
-    int ScopeEndLine)
+    int ScopeEndLine,
+    string FormKey = "",
+    string FormNamespace = "",
+    string FormId = "")
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="MutationSite"/> class without explicit scope

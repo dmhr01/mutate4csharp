@@ -1,18 +1,18 @@
 namespace Microsoft.Mutate4CSharp.Tests;
 
+using System.Text;
 using Microsoft.Mutate4CSharp.Analysis;
-using Microsoft.Mutate4CSharp.Manifest;
+using Microsoft.Mutate4CSharp.Cli;
 using Microsoft.Mutate4CSharp.Model;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
-/// Proves the DD1 scopes produced by <see cref="MutationCatalog.Analyze"/> integrate with the T3
-/// embedded manifest: analyzing a source, embedding the resulting scopes and module hash via
-/// <see cref="ManifestSupport.Write"/>, then reading them back preserves every scope's id, kind, line
-/// range, and semantic hash (across the base64url id encoding), plus the module hash.
+/// Proves <see cref="MutationCatalog.Analyze"/> integrates cleanly with per-namespace EDN snapshots
+/// and ignores legacy <c>/* mutate4csharp-manifest ... */</c> footer comments without modifying files
+/// on disk.
 /// </summary>
 public sealed class MutationCatalogManifestRoundTripTests : IDisposable
 {
-    private readonly ManifestSupport _manifestSupport = new();
     private readonly string _tempDir;
 
     /// <summary>
@@ -39,44 +39,63 @@ public sealed class MutationCatalogManifestRoundTripTests : IDisposable
     }
 
     /// <summary>
-    /// Analyzing, embedding, and re-reading the manifest preserves the module hash and every scope,
-    /// including scope ids that carry operator symbols and parentheses.
+    /// Analyzing, persisting snapshots via <see cref="SnapshotBuilder"/>, and reading back via
+    /// <see cref="SnapshotStore"/> preserves every form hash, id, line span, and outcome, and leaves
+    /// the source file byte-identical.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void AnalyzeWriteAndReadPreservesScopesAndModuleHash()
+    public void AnalyzeWriteAndReadSnapshotPreservesFormsAndOutcomesWithoutTouchingSource()
     {
         string file = Path.Combine(_tempDir, "Sample.cs");
         string source =
-            """
-            namespace Demo;
-
-            struct Vec
-            {
-                int _x = 0;
-
-                public Vec()
-                {
-                }
-
-                public static Vec operator +(Vec a, Vec b)
-                {
-                    return a;
-                }
-            }
-            """;
-        File.WriteAllText(file, source);
+            "namespace Demo;\n\nstruct Vec\n{\n    int _x = 0;\n\n    public Vec()\n    {\n    }\n\n    public static Vec operator +(Vec a, Vec b)\n    {\n        return a;\n    }\n}\n";
+        File.WriteAllText(file, source, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
         SourceAnalysis analysis = new MutationCatalog().Analyze(file);
-        analysis.Scopes.Should().NotBeEmpty();
-        DifferentialManifest manifest = new(1, analysis.ModuleHash, analysis.Scopes);
+        analysis.Forms.Should().NotBeEmpty();
 
-        _manifestSupport.Write(file, analysis.SourceWithoutManifest, manifest);
-        DifferentialManifest? read = _manifestSupport.Read(file);
+        SnapshotStore store = new();
+        new SnapshotBuilder(store).WriteRunSnapshot(
+            _tempDir,
+            file,
+            analysis,
+            CliArgumentsParser.Parse(["Sample.cs"]),
+            [new MutationResult(analysis.Sites[0], true, 5, false, 0, 1)]);
 
-        read.Should().NotBeNull();
-        read!.Version.Should().Be(1);
-        read.ModuleHash.Should().Be(analysis.ModuleHash);
-        read.Scopes.Should().Equal(analysis.Scopes);
+        File.ReadAllText(file).Should().Be(source);
+
+        SnapshotHistory history = store.LoadHistory(_tempDir, file);
+        history.Exists.Should().BeTrue();
+        history.Forms.Select(f => (f.Namespace, f.Form.Id, f.Form.Line, f.Form.EndLine, f.Form.Hash))
+            .Should().Equal(analysis.Forms.Select(f => (f.Namespace, f.Id, f.StartLine, f.EndLine, f.Hash)));
+    }
+
+    /// <summary>
+    /// A legacy <c>/* mutate4csharp-manifest ... */</c> comment at the end of a source file is
+    /// ignored for site discovery, offsets, and form hashes, and is left untouched on disk.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void LegacyEmbeddedManifestCommentIsIgnoredAndUntouched()
+    {
+        string cleanFile = Path.Combine(_tempDir, "Clean.cs");
+        string legacyFile = Path.Combine(_tempDir, "Legacy.cs");
+        string source =
+            "namespace Demo;\n\npublic class Sample\n{\n    public bool Flag() => true;\n}\n";
+        string legacyContent =
+            source
+            + "\n/* mutate4csharp-manifest\nversion=1\nmoduleHash=stale\nscope.0.id=abc\n*/\n";
+        File.WriteAllText(cleanFile, source);
+        File.WriteAllText(legacyFile, legacyContent);
+
+        MutationCatalog catalog = new();
+        SourceAnalysis cleanAnalysis = catalog.Analyze(cleanFile);
+        SourceAnalysis legacyAnalysis = catalog.Analyze(legacyFile);
+
+        legacyAnalysis.Forms.Should().Equal(cleanAnalysis.Forms);
+        legacyAnalysis.Sites.Select(s => (s.Start, s.End, s.OriginalText, s.ReplacementText, s.LineNumber))
+            .Should().Equal(cleanAnalysis.Sites.Select(s => (s.Start, s.End, s.OriginalText, s.ReplacementText, s.LineNumber)));
+        File.ReadAllText(legacyFile).Should().Be(legacyContent);
     }
 }

@@ -51,6 +51,11 @@ public sealed class AstMutationScanner : CSharpSyntaxWalker
     public IReadOnlyList<MutationScope> Scopes => _scopeTracker.Scopes;
 
     /// <summary>
+    /// Gets the EDN forms discovered so far, in declaration / claim order.
+    /// </summary>
+    public IReadOnlyList<AnalyzedForm> Forms => _scopeTracker.Forms;
+
+    /// <summary>
     /// Brackets every scope-defining declaration around the walk of its subtree — entering the scope
     /// before its children are visited and exiting after — so the scope tracker always reflects the
     /// enclosing scope of the site currently being built. This single choke point layers the DD1 scope

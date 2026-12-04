@@ -60,11 +60,11 @@ public sealed class MutationCatalog
         ArgumentNullException.ThrowIfNull(file);
         string raw = File.ReadAllText(file);
         string source = _manifestSupport.StripManifest(raw);
-        CompiledSource compiled = _compiler.Compile(file);
+        CompiledSource compiled = _compiler.Compile(file, source);
         AstMutationScanner scanner = new(file, compiled.Root, compiled.SemanticModel);
         scanner.Visit(compiled.Root);
         IReadOnlyList<MutationScope> scopes =
             [.. scanner.Scopes.OrderBy(scope => scope.Id, StringComparer.Ordinal)];
-        return new SourceAnalysis(source, [.. scanner.Sites], scopes, _manifestSupport.HashScopes(scopes));
+        return new SourceAnalysis(source, [.. scanner.Sites], scopes, _manifestSupport.HashScopes(scopes), scanner.Forms);
     }
 }

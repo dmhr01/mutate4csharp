@@ -6,10 +6,10 @@ using Microsoft.Mutate4CSharp.Analysis;
 using Microsoft.Mutate4CSharp.Cli;
 using Microsoft.Mutate4CSharp.Coverage;
 using Microsoft.Mutate4CSharp.Exec;
-using Microsoft.Mutate4CSharp.Manifest;
 using Microsoft.Mutate4CSharp.Model;
 using Microsoft.Mutate4CSharp.Project;
 using Microsoft.Mutate4CSharp.Report;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
 /// Faithful port of mutate4java's <c>CliApplicationTest</c> — the big end-to-end oracle for the wired
@@ -64,26 +64,8 @@ public sealed class CliApplicationTests : IDisposable
         "    }\n" +
         "}\n";
 
-    private const string ChangedSourceWithExtraScope =
-        "namespace Demo;\n" +
-        "\n" +
-        "class Sample {\n" +
-        "    bool Truthy() {\n" +
-        "        return false;\n" +
-        "    }\n" +
-        "\n" +
-        "    bool Same(int left, int right) {\n" +
-        "        return left == right;\n" +
-        "    }\n" +
-        "\n" +
-        "    bool BrandNew() {\n" +
-        "        return true;\n" +
-        "    }\n" +
-        "}\n";
-
     private const string CustomTestCommand = "custom-test-command --flag";
 
-    private readonly ManifestSupport _manifestSupport = new();
     private readonly string _tempDir;
 
     /// <summary>
@@ -172,10 +154,11 @@ public sealed class CliApplicationTests : IDisposable
         output.ToString().Should().Contain("src/Demo/Sample.cs:9 replace == with !=");
         executor.Invocations.Should().Be(0);
         coverageRunner.Invocations.Should().Be(0);
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
+        Directory.Exists(SnapshotPaths.MutateDirectory(_tempDir)).Should().BeFalse();
     }
 
-    /// <summary><c>--update-manifest</c> embeds the manifest without running coverage or mutants.</summary>
+    /// <summary><c>--update-manifest</c> writes snapshots without running coverage or mutants.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void UpdatesManifestWithoutRunningCoverageOrMutants()
@@ -192,8 +175,48 @@ public sealed class CliApplicationTests : IDisposable
         output.ToString().Should().Contain("Updated manifest for src/Demo/Sample.cs");
         executor.Invocations.Should().Be(0);
         coverageRunner.Invocations.Should().Be(0);
-        StrippedSource(file).Should().Be(OriginalSource);
-        _manifestSupport.Read(file).Should().NotBeNull();
+        File.ReadAllText(file).Should().Be(OriginalSource);
+        string snapshotFile = SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample");
+        File.Exists(snapshotFile).Should().BeTrue();
+        NamespaceSnapshot? snapshot = EdnSnapshotCodec.TryDeserialize(File.ReadAllText(snapshotFile));
+        snapshot.Should().NotBeNull();
+        snapshot!.Forms.Should().HaveCount(2);
+        snapshot.Outcomes.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// <c>--update-manifest</c> refreshes form hashes and carries forward outcomes only for forms
+    /// whose hash is unchanged.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void UpdateManifestCarriesForwardOutcomesOnlyForUnchangedForms()
+    {
+        string file = WriteSource(
+            "src/Demo",
+            "Sample.cs",
+            "namespace Demo;\n\nclass Sample {\n    bool Same(int left, int right) {\n        return left == right;\n    }\n\n    bool Truthy() {\n        return true;\n    }\n}\n");
+        WriteMatchingSnapshot(file);
+        string updatedSource =
+            "namespace Demo;\n\nclass Sample {\n    bool Same(int left, int right) {\n        return left == right;\n    }\n\n    bool Truthy() {\n        return false;\n    }\n}\n";
+        File.WriteAllText(file, updatedSource);
+        StubCoverageRunner coverageRunner = new(EmptyCoverage());
+        StubExecutor executor = new();
+
+        int exit = Application(new StringWriter(), new StringWriter(), executor, coverageRunner)
+            .Execute([Relative(file), "--update-manifest"]);
+
+        exit.Should().Be(0);
+        executor.Invocations.Should().Be(0);
+        coverageRunner.Invocations.Should().Be(0);
+        File.ReadAllText(file).Should().Be(updatedSource);
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(
+            File.ReadAllText(SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample")))!;
+        snapshot.Outcomes.Keys.Should().ContainSingle()
+            .Which.Should().Contain("\"defn-/Same\"");
+        snapshot.Forms.Single(f => f.Id == "defn-/Truthy").Killed.Should().Be(0);
+        snapshot.Forms.Single(f => f.Id == "defn-/Truthy").Uncovered.Should().Be(1);
+        snapshot.Forms.Single(f => f.Id == "defn-/Same").Killed.Should().Be(1);
     }
 
     /// <summary><c>--reuse-coverage</c> reuses the existing report instead of refreshing coverage.</summary>
@@ -239,18 +262,16 @@ public sealed class CliApplicationTests : IDisposable
         error.ToString().Should().Contain("Continuing without coverage filtering.");
     }
 
-    /// <summary>Scan marks scopes whose content differs from the embedded manifest.</summary>
+    /// <summary>Scan marks forms whose content differs from the snapshot without writing anything.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void MarksChangedScopesDuringScanWhenManifestDiffers()
     {
         string file = WriteSourceFile();
-        SourceAnalysis manifestBaseline = new MutationCatalog().Analyze(file);
-        WriteMatchingManifest(file);
-        _manifestSupport.Write(
-            file,
-            ChangedSource,
-            new DifferentialManifest(1, manifestBaseline.ModuleHash, manifestBaseline.Scopes));
+        WriteMatchingSnapshot(file);
+        string snapshotFile = SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample");
+        string beforeSnapshot = File.ReadAllText(snapshotFile);
+        File.WriteAllText(file, ChangedSource);
         StubCoverageRunner coverageRunner = new(EmptyCoverage());
         StringWriter output = new();
 
@@ -262,6 +283,8 @@ public sealed class CliApplicationTests : IDisposable
         output.ToString().Should().Contain("  src/Demo/Sample.cs:9 replace == with !=");
         output.ToString().Should().Contain("* indicates a scope that differs from the embedded manifest.");
         coverageRunner.Invocations.Should().Be(0);
+        File.ReadAllText(snapshotFile).Should().Be(beforeSnapshot);
+        File.ReadAllText(file).Should().Be(ChangedSource);
     }
 
     /// <summary>An invalid target argument prints usage to stdout, the error to stderr, and exits one.</summary>
@@ -278,9 +301,10 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(1);
         output.ToString().Should().Contain("Usage:");
         error.ToString().Should().Contain("mutate4csharp target must be a .cs file");
+        Directory.Exists(SnapshotPaths.MutateDirectory(_tempDir)).Should().BeFalse();
     }
 
-    /// <summary>A failing baseline stops the run with exit two and never mutates the file.</summary>
+    /// <summary>A failing baseline stops the run with exit two and writes no snapshot or source edits.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void StopsWhenBaselineTestsFail()
@@ -295,11 +319,12 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(2);
         error.ToString().Should().Contain("Baseline tests failed.");
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
         executor.Invocations.Should().Be(0);
+        Directory.Exists(SnapshotPaths.MutateDirectory(_tempDir)).Should().BeFalse();
     }
 
-    /// <summary>A surviving mutant yields exit three and both KILLED and SURVIVED lines.</summary>
+    /// <summary>A surviving mutant yields exit three, reports KILLED and SURVIVED, and writes the snapshot.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void ReturnsNonZeroWhenAnyMutationSurvives()
@@ -317,10 +342,45 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(3);
         output.ToString().Should().Contain("KILLED");
         output.ToString().Should().Contain("SURVIVED");
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
+        string snapshotFile = SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample");
+        File.Exists(snapshotFile).Should().BeTrue();
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(File.ReadAllText(snapshotFile))!;
+        snapshot.Outcomes.Values.Should().Contain("killed").And.Contain("survived");
     }
 
-    /// <summary>Every mutant killed yields exit zero and leaves the source unmutated.</summary>
+    /// <summary>
+    /// Rerunning on an unchanged file after a survivor skips previously killed sites and retries
+    /// only the surviving site.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void RerunningUnchangedFileRetriesOnlyPreviousSurvivor()
+    {
+        string file = WriteSourceFile();
+        StubCoverageRunner firstCoverage = new(Coverage(file, 5, 9));
+        StubExecutor firstExecutor = new(
+            new TestRun(1, "killed", 5, false),
+            new TestRun(0, "survived", 6, false));
+        Application(new StringWriter(), new StringWriter(), firstExecutor, firstCoverage)
+            .Execute([Relative(file)]).Should().Be(3);
+
+        StubCoverageRunner secondCoverage = new(Coverage(file, 5, 9));
+        StubExecutor secondExecutor = new(new TestRun(1, "killed on retry", 5, false));
+        StringWriter secondOutput = new();
+
+        int secondExit = Application(secondOutput, new StringWriter(), secondExecutor, secondCoverage)
+            .Execute([Relative(file)]);
+
+        secondExit.Should().Be(0);
+        secondExecutor.Invocations.Should().Be(1);
+        secondOutput.ToString().Should().Contain("Summary: 1 killed, 0 survived, 1 total.");
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(
+            File.ReadAllText(SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample")))!;
+        snapshot.Outcomes.Values.Should().OnlyContain(v => v == "killed");
+    }
+
+    /// <summary>Every mutant killed yields exit zero, writes the snapshot, and leaves source byte-identical.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void ReturnsZeroWhenAllMutationsAreKilled()
@@ -335,7 +395,8 @@ public sealed class CliApplicationTests : IDisposable
             .Execute([Relative(file)]);
 
         exit.Should().Be(0);
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
+        File.Exists(SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample")).Should().BeTrue();
     }
 
     /// <summary>All discovered sites uncovered runs no mutants and still exits zero.</summary>
@@ -417,7 +478,7 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(0);
         output.ToString().Should().Contain("timed out");
-        StrippedSource(file).Should().Be(UnarySource);
+        File.ReadAllText(file).Should().Be(UnarySource);
     }
 
     /// <summary>Uncovered sites are reported and skipped while covered ones run.</summary>
@@ -457,7 +518,7 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(0);
         output.ToString().Should().Contain("Summary: 2 killed, 0 survived, 2 total.");
         executor.Invocations.Should().Be(2);
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
     }
 
     /// <summary>Exceeding the mutation-warning threshold prints the split-module warning.</summary>
@@ -479,7 +540,7 @@ public sealed class CliApplicationTests : IDisposable
         output.ToString().Should().Contain("WARNING: Found 2 mutations. Consider splitting this module.");
     }
 
-    /// <summary><c>--since-last-run</c> with a matching manifest selects nothing to test.</summary>
+    /// <summary><c>--since-last-run</c> with a matching killed snapshot selects nothing to test.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void SkipsMutationsWhenManifestMatchesCurrentModuleHash()
@@ -487,7 +548,7 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
         StubExecutor executor = new();
-        WriteMatchingManifest(file);
+        WriteMatchingSnapshot(file);
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
@@ -511,13 +572,14 @@ public sealed class CliApplicationTests : IDisposable
     [Trait("type", "UnitTests")]
     public void ReportsSurfaceAreaForUnregisteredAndManifestViolatingScopes()
     {
-        string file = WriteSourceFile();
-        SourceAnalysis manifestBaseline = new MutationCatalog().Analyze(file);
-        _manifestSupport.Write(
-            file,
-            ChangedSourceWithExtraScope,
-            new DifferentialManifest(1, manifestBaseline.ModuleHash, manifestBaseline.Scopes));
-        StubCoverageRunner coverageRunner = new(Coverage(file, 5, 13));
+        string baselineSource =
+            "namespace Demo;\n\nclass Sample {\n    bool Same(int left, int right) {\n        return left == right;\n    }\n\n    bool Truthy() {\n        return true;\n    }\n}\n";
+        string editedSource =
+            "namespace Demo;\n\nclass Sample {\n    bool Same(int left, int right) {\n        return left == right;\n    }\n\n    bool Truthy() {\n        return false;\n    }\n\n    bool BrandNew() {\n        return true;\n    }\n}\n";
+        string file = WriteSource("src/Demo", "Sample.cs", baselineSource);
+        WriteMatchingSnapshot(file);
+        File.WriteAllText(file, editedSource);
+        StubCoverageRunner coverageRunner = new(Coverage(file, 9, 13));
         StubExecutor executor = new(
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
@@ -538,7 +600,7 @@ public sealed class CliApplicationTests : IDisposable
         output.ToString().Should().Contain("Summary: 2 killed, 0 survived, 2 total.");
     }
 
-    /// <summary><c>--mutate-all</c> ignores a matching manifest and runs every covered site.</summary>
+    /// <summary><c>--mutate-all</c> ignores a matching snapshot and runs every covered site.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void MutateAllIgnoresMatchingManifest()
@@ -548,7 +610,7 @@ public sealed class CliApplicationTests : IDisposable
         StubExecutor executor = new(
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 5, false));
-        WriteMatchingManifest(file);
+        WriteMatchingSnapshot(file);
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
@@ -668,7 +730,7 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(2);
         error.ToString().Should().Contain("No owning C# project found");
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
     }
 
     /// <summary>DD2: an owning project with no referencing test project fails fast with exit two.</summary>
@@ -703,7 +765,7 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(2);
         error.ToString().Should().Contain("Baseline executed no unit tests");
         executor.Invocations.Should().Be(0);
-        StrippedSource(file).Should().Be(OriginalSource);
+        File.ReadAllText(file).Should().Be(OriginalSource);
     }
 
     /// <summary>
@@ -796,16 +858,16 @@ public sealed class CliApplicationTests : IDisposable
         return Path.GetRelativePath(_tempDir, file);
     }
 
-    private string StrippedSource(string file)
-    {
-        return _manifestSupport.StripManifest(File.ReadAllText(file));
-    }
-
-    private void WriteMatchingManifest(string file)
+    private void WriteMatchingSnapshot(string file)
     {
         SourceAnalysis analysis = new MutationCatalog().Analyze(file);
-        _manifestSupport.Write(
-            file, analysis.SourceWithoutManifest, new DifferentialManifest(1, analysis.ModuleHash, analysis.Scopes));
+        List<MutationResult> results =
+        [
+            .. analysis.Sites.Select((site, index) =>
+                new MutationResult(site, true, 5, false, index, analysis.Sites.Count)),
+        ];
+        new SnapshotBuilder(new SnapshotStore()).WriteRunSnapshot(
+            _tempDir, file, analysis, CliArgumentsParser.Parse([Relative(file)]), results);
     }
 
     /// <summary>

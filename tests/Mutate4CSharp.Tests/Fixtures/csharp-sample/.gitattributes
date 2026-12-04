@@ -1,0 +1,3 @@
+# Fixture bytes are part of the contract: mutation site identities are character offsets and
+# semantic hashes depend on the text. Keep LF on every platform.
+* text eol=lf

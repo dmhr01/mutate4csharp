@@ -3,16 +3,14 @@ namespace Microsoft.Mutate4CSharp.Engine;
 using Microsoft.Mutate4CSharp.Analysis;
 using Microsoft.Mutate4CSharp.Coverage;
 using Microsoft.Mutate4CSharp.Exec;
-using Microsoft.Mutate4CSharp.Manifest;
 using Microsoft.Mutate4CSharp.Project;
 using Microsoft.Mutate4CSharp.Report;
 using Microsoft.Mutate4CSharp.Selection;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
 /// Assembles a <see cref="CliExecution"/> from the application-level seams (executor, coverage runner,
-/// workspace manager, progress reporter) plus a shared <see cref="ManifestSupport"/>. Faithful port of
-/// mutate4java's <c>CliExecutionFactory</c>, minus the <c>ProjectLayout</c> argument to the coverage
-/// filter (dropped under A4 — the filter now keys by absolute path).
+/// workspace manager, progress reporter) plus a shared <see cref="SnapshotStore"/>.
 /// </summary>
 public sealed class CliExecutionFactory
 {
@@ -38,8 +36,9 @@ public sealed class CliExecutionFactory
         IProgressReporter verboseProgressReporter,
         ProjectLayout layout)
     {
+        ArgumentNullException.ThrowIfNull(workspaceRoot);
         ArgumentNullException.ThrowIfNull(workspaceManager);
-        ManifestSupport manifestSupport = new();
+        SnapshotStore snapshotStore = new();
         return new CliExecution(
             workspaceRoot,
             output,
@@ -49,9 +48,9 @@ public sealed class CliExecutionFactory
             verboseProgressReporter,
             new MutationCatalog(),
             new ReportFormatter(),
-            manifestSupport,
+            snapshotStore,
             layout,
-            new DifferentialSelector(manifestSupport),
+            new DifferentialSelector(workspaceRoot, snapshotStore),
             new MutationCoverageFilter(),
             new MutationExecution(workspaceManager),
             new ScanReportFormatter(workspaceRoot));

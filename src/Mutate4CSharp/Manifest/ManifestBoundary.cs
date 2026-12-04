@@ -1,14 +1,16 @@
 namespace Microsoft.Mutate4CSharp.Manifest;
 
 /// <summary>
-/// Detects the embedded manifest footer comment so it can be stripped before source analysis and
-/// located for parsing. The marker string is the C# port's <c>mutate4csharp-manifest</c> (the one
-/// intentional string adaptation of the Java <c>mutate4java-manifest</c> marker).
+/// Detects a legacy embedded manifest footer comment so it can be stripped in memory before source
+/// analysis without modifying files on disk.
 /// </summary>
 public sealed class ManifestBoundary
 {
-    /// <summary>The opening delimiter of the embedded manifest footer comment.</summary>
+    /// <summary>The opening delimiter of an LF legacy embedded manifest footer comment.</summary>
     public const string Start = "/* mutate4csharp-manifest\n";
+
+    /// <summary>The opening delimiter of a CRLF legacy embedded manifest footer comment.</summary>
+    public const string CrlfStart = "/* mutate4csharp-manifest\r\n";
 
     /// <summary>The closing delimiter of the embedded manifest footer comment.</summary>
     public const string End = "*/";
@@ -22,7 +24,9 @@ public sealed class ManifestBoundary
     public int StartIndex(string raw)
     {
         ArgumentNullException.ThrowIfNull(raw);
-        int start = raw.LastIndexOf(Start, StringComparison.Ordinal);
+        int lfStart = raw.LastIndexOf(Start, StringComparison.Ordinal);
+        int crlfStart = raw.LastIndexOf(CrlfStart, StringComparison.Ordinal);
+        int start = Math.Max(lfStart, crlfStart);
         if (start < 0)
         {
             return -1;

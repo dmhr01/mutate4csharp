@@ -5,8 +5,9 @@
 `mutate4csharp` continues the lineage of Robert C. ("Uncle Bob") Martin's original **mutate4clj**, and
 is a faithful C# port of its Java sibling **mutate4java** (the read-only reference tool at
 `../mutate4java`). It preserves that tool's class decomposition, CLI contract, report format, and exit
-codes; only the ecosystem adapters change — Roslyn replaces the JDK compiler tree API, Coverlet →
-Cobertura replaces JaCoCo, and `dotnet test` / MSBuild replaces Maven.
+codes while adapting the ecosystem adapters (Roslyn replaces the JDK compiler tree API, Coverlet ->
+Cobertura replaces JaCoCo, and `dotnet test` / MSBuild replaces Maven) and persisting differential state
+in per-namespace `.metrics/mutate/<namespace>.edn` snapshots instead of source-file comments.
 
 ---
 
@@ -16,24 +17,24 @@ It targets one C# source file at a time, discovers mutation sites in that file, 
 project's tests, and reports which mutants were killed, survived, timed out, or were skipped because
 the target line was uncovered.
 
-It also supports differential mutation through an embedded manifest comment at the end of the source
-file. When a manifest is present, `mutate4csharp` can skip unchanged declaration scopes instead of
-rerunning the entire file.
+Differential state is stored outside source files in `.metrics/mutate/<namespace>.edn` snapshots
+(shared with Clojure `uml-viewer`), so source files are never modified on disk.
 
 ## What It Does
 
 For a requested C# source file, `mutate4csharp`:
 
 - runs the owning project's tests with Coverlet (Cobertura) coverage enabled
-- fails fast if the unmodified baseline is red
-- discovers supported mutation sites from the Roslyn syntax tree
-- fingerprints declaration scopes for differential mutation
+- fails fast if the unmodified baseline is red, no unit test project exists, or zero unit tests run
+- discovers supported mutation sites and CLR-named member forms from the Roslyn syntax tree
+- loads prior `.metrics/mutate/*.edn` snapshots to skip unchanged `:killed` sites while retrying new,
+  changed, uncovered, and previously `:survived` sites
 - filters out uncovered mutation sites using the Cobertura XML report
-- applies each covered mutation
+- applies each covered mutation inside isolated worker project copies
 - reruns `dotnet test` for each mutant
 - prints a differential diagnostics block before running workers
 - reports killed and survived mutants in source order
-- writes an embedded manifest footer after successful clean runs
+- writes updated `.metrics/mutate/<namespace>.edn` snapshots on both clean (`0`) and survivor (`3`) runs
 
 Mutation runs can be isolated across multiple worker copies of the project so parallel mutants do not
 overwrite each other.
@@ -41,68 +42,71 @@ overwrite each other.
 ## Usage
 
 ```bash
-# Mutate one C# source file
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs
+# Mutate one C# source file (writes .metrics/mutate/<namespace>.edn snapshots)
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs
 
-# Print a mutation-site scan without running tests
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --scan
+# Print a mutation-site scan without running tests or writing snapshots
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --scan
 
-# Write or refresh the embedded manifest without running tests
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --update-manifest
+# Refresh snapshot hashes without running tests (carries forward outcomes for unchanged forms)
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --update-manifest
 
 # Reuse existing coverage data instead of refreshing it
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --reuse-coverage
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --reuse-coverage
 
-# Restrict mutation to specific lines
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --lines 12,18
+# Restrict mutation to specific lines (preserves snapshot entries outside those lines)
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --lines 12,18
 
-# Mutate only scopes changed since the embedded manifest
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --since-last-run
+# Mutate using snapshot differential state explicitly (skips unchanged killed sites)
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --since-last-run
 
-# Ignore the embedded manifest and mutate all covered sites
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --mutate-all
+# Ignore snapshots and mutate all covered sites
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --mutate-all
 
 # Warn when the selected mutation count is large
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --mutation-warning 50
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --mutation-warning 50
 
 # Limit parallel worker count
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --max-workers 4
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --max-workers 4
 
 # Adjust the mutant timeout multiplier
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --timeout-factor 15
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --timeout-factor 15
 
 # Override the test command
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --test-command "dotnet test --filter Category!=no-mutate"
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --test-command "dotnet test --filter Category!=no-mutate"
 
 # Print live worker progress
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Flag.cs --verbose
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Flag.cs --verbose
 
 # Show usage
-dotnet run --project src/Mutate4CSharp -c Release -- --help
+dotnet run --project src/Mutate4CSharp -c Debug -- --help
 ```
 
 ## Command-Line Options
 
 - `--lines 12,18`
-  Restricts mutation to the listed source lines in the requested file.
+  Restricts mutation to the listed source lines in the requested file while preserving snapshot forms
+  and outcomes outside those lines.
 
 - `--scan`
-  Bypasses baseline, coverage, and mutant execution. It prints every discovered mutation site and
-  marks changed scopes from the embedded manifest with `*`.
+  Bypasses baseline, coverage, and mutant execution. It prints every discovered mutation site, marks
+  sites in new or changed forms relative to `.metrics/mutate/*.edn` with `*`, and writes nothing.
 
 - `--update-manifest`
-  Rewrites the embedded manifest for the requested file without running baseline tests, coverage, or
-  mutants.
+  Refreshes form records and hashes in `.metrics/mutate/<namespace>.edn` for the requested file
+  without running baseline tests, coverage, or mutants, carrying forward outcomes only for forms
+  whose hash is unchanged.
 
 - `--reuse-coverage`
   Reuses the existing Cobertura XML coverage report instead of refreshing coverage before mutation
   starts.
 
 - `--since-last-run`
-  Restricts mutation to covered sites in declaration scopes that changed since the embedded manifest.
+  Explicitly applies snapshot-based differential selection (skips unchanged `:killed` sites; reruns
+  new, changed, and previously `:survived` sites).
 
 - `--mutate-all`
-  Ignores the embedded manifest and runs all covered mutation sites.
+  Ignores `.metrics/mutate/*.edn` snapshots and runs all covered mutation sites.
 
 - `--mutation-warning N`
   Prints a warning when the selected covered mutation count exceeds `N`. The default is `50`.
@@ -117,7 +121,7 @@ dotnet run --project src/Mutate4CSharp -c Release -- --help
 
 - `--test-command CMD`
   Overrides the baseline and mutant test command. When this is set, `mutate4csharp` falls back to
-  treating all discovered sites as covered unless external coverage data is already available.
+  treating all discovered sites as covered.
 
 - `--verbose`
   Prints live mutation progress, including worker start and finish lines.
@@ -155,7 +159,8 @@ Uncovered sites are reported as:
 UNCOVERED path/to/File.cs:42 replace true with false
 ```
 
-If every discovered site is uncovered, no mutants are executed.
+If every discovered site is uncovered, no mutants are executed (and the snapshot still records
+`:uncovered` counts and `:sites`).
 
 ## Parallel Workers
 
@@ -163,12 +168,12 @@ When `--max-workers` is greater than `1`, `mutate4csharp` creates isolated worke
 project under:
 
 ```text
-mutation-workers/run-<uuid>/worker-N/
+%TEMP%/mutate4csharp/run-<uuid>/worker-N/
 ```
 
 Each worker:
 
-- owns its own copied project tree
+- owns its own copied workspace tree
 - mutates only files inside that private copy
 - runs `dotnet test` inside its own workspace
 - restores the mutated file before taking the next job
@@ -176,32 +181,58 @@ Each worker:
 This avoids collisions in source files, MSBuild `bin/`/`obj/` output, test-result artifacts, and
 coverage output.
 
-## Embedded Manifest
+## Mutation Snapshots & Differential Rules
 
-On successful clean runs, `mutate4csharp` writes an embedded footer comment at the end of the source
-file. That manifest records:
+Instead of modifying `.cs` files, `mutate4csharp` writes one EDN snapshot per dotted enclosing type
+namespace (with generic arity stripped, for example `Demo.Models.Order` or `Demo.Models.Order.Line`)
+to:
 
-- manifest version
-- module hash
-- declaration scopes with stable ids
-- start/end lines
-- scope semantic hashes
+```text
+.metrics/mutate/<namespace>.edn
+```
 
-The manifest is stripped before source analysis, so it does not perturb mutation-site positions or
-scope hashing.
+Each snapshot contains `:version 1`, `:tested-at`, `:source`, `:namespace`, `:outcomes`, and
+`:forms`:
 
-With no explicit selection flags:
+- **Forms**: `{:id "defn/<ClrName>" :kind "defn"|"defn-" :file "..." :line N :end-line N :hash "..." :killed N :survived N :uncovered N :sites N}`.
+  Public members use `defn/<ClrName>` (`:kind "defn"`); all other visibilities use `defn-/<ClrName>`
+  (`:kind "defn-"`). Member names use CLR names matching `crap4csharp` (`.ctor`, `.cctor`,
+  `Finalize`, `get_*`/`set_*`/`add_*`/`remove_*`, `Item` or `[IndexerName]`, `op_*`). Lambdas and
+  local functions fold into the enclosing member form; field/event-field initializers emit forms when
+  they carry mutation sites; bodied callable/accessor forms with zero sites still emit with `:sites 0`.
+- **Outcomes**: `:outcomes` maps compact JSON-array site keys
+  `["<file>","<namespace>","<formId>",<start>,<end>,"<original>","<replacement>"]` to `:killed`
+  (including timeouts) or `:survived`. Uncovered sites have no `:outcomes` entry and count in
+  `:uncovered` / `:sites`.
+- **When snapshots are written**: snapshots are written after runs that classify or execute mutants,
+  including clean runs (exit `0`) and runs with survivors (exit `3`). Nothing is written on `--scan`,
+  usage errors (exit `1`), or baseline / project-resolution failures (exit `2`).
+- **Merge & cleanup**: writing a snapshot replaces only the analyzed file's forms and outcomes,
+  preserving entries from other files in shared namespaces (such as partial types). Runs with
+  `--lines` preserve forms and outcomes outside the selected lines. Empty snapshots are removed.
 
-- if no manifest exists, `mutate4csharp` mutates all covered sites
-- if a manifest exists and the module hash is unchanged, it runs zero mutations
-- if a manifest exists and the module hash changed, it mutates only sites inside changed scopes
+### Differential Selection Rules
 
-This makes repeated mutation runs cheaper on large files without relying on git.
+- **Default / `--since-last-run`**: read existing `.metrics/mutate/*.edn` snapshots and skip sites
+  whose form hash is unchanged and whose recorded outcome is `:killed`. Sites in new or changed-hash
+  forms, previously `:survived` sites, and previously uncovered/unclassified sites execute.
+- **`--mutate-all`**: ignore snapshots and run all covered sites.
+- **`--lines` (without `--since-last-run`)**: run covered sites on the requested lines regardless of
+  snapshots while preserving snapshot entries outside those lines.
+- **`--update-manifest`**: refresh form records and hashes in `.metrics/mutate/*.edn` without running
+  tests, carrying forward outcomes only for forms whose hash is unchanged.
 
-`--update-manifest` is the manual version of that write step. It refreshes the embedded manifest from
-the current source analysis even if the project's tests are red, because it does not run them.
+### Migration Note (Removed Embedded Manifest)
 
-`--update-manifest` should not run coverage at all. It is a manifest rewrite only.
+Earlier versions of `mutate4csharp` appended a `/* mutate4csharp-manifest ... */` comment directly to
+the end of `.cs` source files. That writer has been **removed**:
+
+- Source files are never modified on disk; clean runs leave target `.cs` files byte-identical.
+- Any legacy `/* mutate4csharp-manifest ... */` footer remaining in a source file is stripped in memory
+  during analysis (so offsets and form hashes are unaffected) and left untouched on disk. You may
+  safely delete legacy manifest comments from your source files at your convenience.
+- Differential state now lives under `.metrics/mutate/<namespace>.edn`. Run `mutate4csharp <file.cs>
+  --update-manifest` (or a normal run) to seed snapshots for existing files.
 
 ## Scan Mode
 
@@ -210,10 +241,10 @@ the current source analysis even if the project's tests are red, because it does
 - run the baseline tests
 - generate coverage
 - run any mutants
-- rewrite the embedded manifest
+- create or modify `.metrics/mutate/*.edn` snapshots or source files
 
-Instead it prints the discovered mutation sites in source order and, when a manifest exists, prefixes
-sites in changed scopes with `*`.
+Instead it prints the discovered mutation sites in source order and, when snapshots exist for the
+file, prefixes sites in new or changed forms with `*`.
 
 Typical scan output looks like this:
 
@@ -259,11 +290,11 @@ The tool currently mutates:
 
 - boolean literals: `true` <-> `false`
 - equality and comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
-- arithmetic: `+` <-> `-`, `*` <-> `/`
+- arithmetic: `+` <-> `-`, `*` <-> `/` (`+` is numeric-only)
 - conditional boolean operators: `&&` <-> `||`
 - unary operators: `!expr` -> `expr`, `-expr` -> `expr`
 - integer constants: `0` <-> `1`
-- reference-valued rvalues: replace with `null`
+- reference-valued rvalues: replace with `null` (including value-returning expression-bodied members)
 
 Mutation discovery is AST-based, so comments, string literals, char literals, and generic angle
 brackets are not treated as mutation sites.
@@ -295,34 +326,31 @@ The differential diagnostics block is printed before worker execution. It report
 - covered mutation sites selected for execution
 - uncovered mutation sites skipped by coverage
 - changed mutation sites selected by differential analysis
-- whether an embedded manifest exists
-- whether the module hash changed relative to the manifest
-- differential surface area
-- manifest-violating surface area
-
-`Differential surface area` counts mutations in scopes that were not registered in the manifest.
-`Manifest-violating surface area` counts mutations in scopes that were registered but whose semantic
-hash changed.
+- whether prior snapshot state exists (`Manifest exists`)
+- whether any form was added, changed, or removed (`Module hash changed`)
+- differential surface area (sites in new forms)
+- manifest-violating surface area (sites in forms whose hash changed)
 
 Exit codes:
 
-- `0`: all executed mutants were killed, or there were no covered sites to run
+- `0`: all executed mutants were killed, or there were no covered/selected sites to run (also `--scan`, `--update-manifest`, `--help`)
 - `1`: command-line usage error
-- `2`: baseline tests failed
-- `3`: at least one mutant survived
+- `2`: baseline tests failed, no owning/test project resolved, or baseline executed zero unit tests
+- `3`: at least one mutant survived (snapshots are still written)
 
 ## Build
 
 From the repository root:
 
 ```bash
-dotnet build mutate4csharp.sln --configuration Release
-dotnet test mutate4csharp.sln --configuration Release
+dotnet build mutate4csharp.sln --configuration Debug
+dotnet test mutate4csharp.sln --configuration Debug
 ```
 
-`dotnet build` compiles the tool. `dotnet test` runs the fast unit suite; the Maven-analog integration
-tests that exercise coverage generation and real `dotnet test` execution against temporary sample
-projects are tagged `[Trait("Category", "Integration")]` and run with the full suite.
+`dotnet test mutate4csharp.sln --configuration Debug --filter "type!=IntegrationTests"` runs the fast
+unit suite; the end-to-end acceptance tests that exercise real `dotnet test` and Coverlet coverage
+against temporary sample projects are tagged `[Trait("type", "IntegrationTests")]` and run with the
+full `dotnet test mutate4csharp.sln` invocation.
 
 ## Workflow Recommendation
 
@@ -330,7 +358,7 @@ If you have a batch of mutation runs to execute in the same project, let the fir
 coverage and then use `--reuse-coverage` for the remaining runs.
 
 ```bash
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/First.cs
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Second.cs --reuse-coverage
-dotnet run --project src/Mutate4CSharp -c Release -- src/Demo/Third.cs --reuse-coverage
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/First.cs
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Second.cs --reuse-coverage
+dotnet run --project src/Mutate4CSharp -c Debug -- src/Demo/Third.cs --reuse-coverage
 ```

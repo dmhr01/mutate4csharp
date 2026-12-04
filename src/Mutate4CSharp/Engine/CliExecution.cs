@@ -3,19 +3,15 @@ namespace Microsoft.Mutate4CSharp.Engine;
 using System.Globalization;
 using Microsoft.Mutate4CSharp.Analysis;
 using Microsoft.Mutate4CSharp.Coverage;
-using Microsoft.Mutate4CSharp.Manifest;
 using Microsoft.Mutate4CSharp.Model;
 using Microsoft.Mutate4CSharp.Project;
 using Microsoft.Mutate4CSharp.Report;
 using Microsoft.Mutate4CSharp.Selection;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
 /// The engine's top-level orchestration: resolve the context, short-circuit the scan / update-manifest
-/// modes, run the baseline + coverage, and drive the mutation run and its outcome. Faithful port of
-/// mutate4java's <c>CliExecution</c> with the approved DD2 fail-fast departures folded in — a missing
-/// owning project, a missing unit test project, a failed baseline, or (on the normal fresh coverage
-/// path only) a baseline that executed zero unit tests each return exit <c>2</c> with a distinct
-/// stderr message instead of mutate4java's warn-and-continue.
+/// modes, run the baseline + coverage, and drive the mutation run and its outcome.
 /// </summary>
 public sealed class CliExecution
 {
@@ -30,7 +26,7 @@ public sealed class CliExecution
     private readonly MutationRunPlanner _mutationRunPlanner;
     private readonly ScanMode _scanMode;
     private readonly ExecutionOutcomeWriter _outcomeWriter;
-    private readonly ManifestWriter _manifestWriter;
+    private readonly SnapshotBuilder _snapshotBuilder;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CliExecution"/> class from its fully injected
@@ -44,7 +40,7 @@ public sealed class CliExecution
     /// <param name="verboseProgressReporter">The reporter used when <c>--verbose</c> is set.</param>
     /// <param name="catalog">The mutation catalog.</param>
     /// <param name="formatter">The report formatter.</param>
-    /// <param name="manifestSupport">The manifest support.</param>
+    /// <param name="snapshotStore">The snapshot store used for reading and writing EDN snapshots.</param>
     /// <param name="layout">The project layout.</param>
     /// <param name="selector">The differential selector.</param>
     /// <param name="coverageFilter">The coverage filter.</param>
@@ -59,7 +55,7 @@ public sealed class CliExecution
         IProgressReporter verboseProgressReporter,
         MutationCatalog catalog,
         ReportFormatter formatter,
-        ManifestSupport manifestSupport,
+        SnapshotStore snapshotStore,
         ProjectLayout layout,
         DifferentialSelector selector,
         MutationCoverageFilter coverageFilter,
@@ -74,7 +70,7 @@ public sealed class CliExecution
         ArgumentNullException.ThrowIfNull(verboseProgressReporter);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(formatter);
-        ArgumentNullException.ThrowIfNull(manifestSupport);
+        ArgumentNullException.ThrowIfNull(snapshotStore);
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(selector);
         ArgumentNullException.ThrowIfNull(coverageFilter);
@@ -92,8 +88,8 @@ public sealed class CliExecution
         _mutationRunPlanner = new MutationRunPlanner(
             selector, coverageFilter, mutationExecution, new ExecutionMessages(), lineFilter);
         _scanMode = new ScanMode(selector, scanReportFormatter, lineFilter);
-        _manifestWriter = new ManifestWriter(manifestSupport);
-        _outcomeWriter = new ExecutionOutcomeWriter(workspaceRoot, output, formatter, _manifestWriter);
+        _snapshotBuilder = new SnapshotBuilder(snapshotStore);
+        _outcomeWriter = new ExecutionOutcomeWriter(workspaceRoot, output, formatter, _snapshotBuilder);
     }
 
     /// <summary>
@@ -118,7 +114,7 @@ public sealed class CliExecution
 
         if (parsed.UpdateManifest)
         {
-            _manifestWriter.Write(context.SourceFile, context.Analysis);
+            _snapshotBuilder.UpdateManifestSnapshots(_workspaceRoot, context.SourceFile, context.Analysis);
             _out.Write(string.Format(
                 CultureInfo.InvariantCulture, "Updated manifest for {0}\n", Relative(context.SourceFile)));
             return 0;
@@ -148,7 +144,7 @@ public sealed class CliExecution
 
         MutantResultSummary summary = _mutationRunPlanner.Run(
             parsed, context, _workspaceRoot, baseline, coverageRun.Report);
-        return _outcomeWriter.Write(summary, context.Analysis);
+        return _outcomeWriter.Write(summary, context.Analysis, parsed);
     }
 
     private static bool RequiresFreshTests(CliArguments parsed)

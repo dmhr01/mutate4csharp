@@ -11,4 +11,10 @@
     <ProjectReference Include="..\..\src\Mutate4CSharp\Mutate4CSharp.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Remove="Fixtures/**" />
+    <EmbeddedResource Remove="Fixtures/**" />
+    <None Remove="Fixtures/**" />
+  </ItemGroup>
+
 </Project>

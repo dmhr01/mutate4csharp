@@ -1,31 +1,30 @@
 namespace Microsoft.Mutate4CSharp.Selection;
 
-using Microsoft.Mutate4CSharp.Manifest;
 using Microsoft.Mutate4CSharp.Model;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
-/// Differential mutation selection (spec §8): decides which mutation sites need testing given the CLI
-/// flags and the target file's embedded manifest. Faithful port of mutate4java's
-/// <c>DifferentialSelector</c> with one C#-specific adaptation — the synthetic <c>file:</c> fallback
-/// sites are conservative-selected rather than dropped (see <see cref="Select"/>).
+/// Snapshot-based per-site differential mutation selection: skips sites in unchanged-hash forms
+/// whose recorded outcome in <c>.metrics/mutate/*.edn</c> is <c>:killed</c>, while re-running sites
+/// in new or changed forms, previously <c>:survived</c> sites, and previously uncovered or
+/// unclassified sites.
 /// </summary>
-/// <remarks>
-/// The states are: <c>--mutate-all</c> or <c>--lines</c> without <c>--since-last-run</c> → not
-/// differential (every site selected); no manifest → not differential; manifest with an unchanged
-/// module hash → nothing selected; manifest with a changed hash → only the sites in changed scopes.
-/// </remarks>
 public sealed class DifferentialSelector
 {
-    private readonly ChangedScopeFinder _changedScopeFinder;
+    private readonly string _workspaceRoot;
+    private readonly SnapshotStore _snapshotStore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DifferentialSelector"/> class.
     /// </summary>
-    /// <param name="manifestSupport">The manifest reader used to load the embedded manifest.</param>
-    public DifferentialSelector(ManifestSupport manifestSupport)
+    /// <param name="workspaceRoot">The workspace root containing <c>.metrics/mutate</c>.</param>
+    /// <param name="snapshotStore">The snapshot store used to load prior outcomes and hashes.</param>
+    public DifferentialSelector(string workspaceRoot, SnapshotStore snapshotStore)
     {
-        ArgumentNullException.ThrowIfNull(manifestSupport);
-        _changedScopeFinder = new ChangedScopeFinder(manifestSupport);
+        ArgumentNullException.ThrowIfNull(workspaceRoot);
+        ArgumentNullException.ThrowIfNull(snapshotStore);
+        _workspaceRoot = workspaceRoot;
+        _snapshotStore = snapshotStore;
     }
 
     /// <summary>
@@ -41,6 +40,7 @@ public sealed class DifferentialSelector
         ArgumentNullException.ThrowIfNull(sourceFile);
         ArgumentNullException.ThrowIfNull(parsed);
         ArgumentNullException.ThrowIfNull(analysis);
+
         if (parsed.MutateAll)
         {
             return NotDifferential(analysis);
@@ -51,34 +51,71 @@ public sealed class DifferentialSelector
             return NotDifferential(analysis);
         }
 
-        ChangedScopes changedScopes = ChangedScopesFor(sourceFile, analysis);
-        IReadOnlySet<string> allScopeIds = changedScopes.AllScopeIds();
-        if (allScopeIds.Count == 0 && !changedScopes.ManifestPresent)
+        SnapshotHistory history = _snapshotStore.LoadHistory(_workspaceRoot, sourceFile);
+        if (!history.Exists)
         {
             return NotDifferential(analysis);
         }
 
-        int changedMutationSites = MutationCount(analysis, allScopeIds);
-        int differentialSurfaceArea = MutationCount(analysis, changedScopes.UnregisteredScopeIds);
-        int manifestViolatingSurfaceArea = MutationCount(analysis, changedScopes.ManifestViolationScopeIds);
+        FormChangeSets changes = history.ClassifyForms(analysis.Forms);
+        IReadOnlySet<string> unchangedFormKeys = changes.UnchangedFormKeys;
+        IReadOnlySet<string> modifiedFormKeys = changes.ModifiedFormKeys;
+        IReadOnlySet<string> newFormKeys = changes.NewFormKeys;
 
-        // The synthetic file: fallback sites (top-level statements outside every declaration) carry no
-        // manifest scope, so the changed-scope sets never mention them. Mirroring Java's tolerance of
-        // its default, they are conservative-selected (treated as changed) rather than silently
-        // dropped — the S3 carry-forward from Anders' T7 review. In a target with no file: sites (the
-        // only shape mutate4java ever sees) this reduces to Java's exact behaviour.
-        List<MutationSite> selected = analysis.Sites
-            .Where(site => allScopeIds.Contains(site.ScopeId) || IsFileFallbackScope(site.ScopeId))
-            .ToList();
+        string fileKey = SnapshotPaths.NormalizeRelativePath(_workspaceRoot, sourceFile);
+        List<MutationSite> selected = [];
+        int differentialSurfaceArea = 0;
+        int manifestViolatingSurfaceArea = 0;
 
-        // Faithful to Java, the module is reported unchanged only when the manifest is present and
-        // nothing is selected; conservative-selected file: sites keep it from being reported unchanged.
-        bool unchangedModule = allScopeIds.Count == 0 && selected.Count == 0;
+        foreach (MutationSite site in analysis.Sites)
+        {
+            if (unchangedFormKeys.Contains(site.FormKey))
+            {
+                string siteId = SiteIdentity.Format(
+                    fileKey,
+                    site.FormNamespace,
+                    site.FormId,
+                    site.Start,
+                    site.End,
+                    site.OriginalText,
+                    site.ReplacementText);
+                if (!string.Equals(history.OutcomeOf(siteId), "killed", StringComparison.Ordinal))
+                {
+                    selected.Add(site);
+                }
+
+                continue;
+            }
+
+            if (modifiedFormKeys.Contains(site.FormKey))
+            {
+                manifestViolatingSurfaceArea++;
+                selected.Add(site);
+                continue;
+            }
+
+            if (newFormKeys.Contains(site.FormKey))
+            {
+                differentialSurfaceArea++;
+                selected.Add(site);
+                continue;
+            }
+
+            // Conservative fallback when a caller supplied synthetic sites without AnalyzedForms.
+            selected.Add(site);
+        }
+
+        int changedMutationSites = differentialSurfaceArea + manifestViolatingSurfaceArea;
+        bool moduleHashChanged = newFormKeys.Count > 0
+            || modifiedFormKeys.Count > 0
+            || history.HasRemovedFormRelativeTo(analysis.Forms);
+        bool unchangedModule = !moduleHashChanged && selected.Count == 0;
+
         return new DifferentialSelection(
             selected,
             unchangedModule,
-            changedScopes.ManifestPresent,
-            changedScopes.ModuleHashChanged,
+            ManifestExists: true,
+            moduleHashChanged,
             analysis.Sites.Count,
             changedMutationSites,
             differentialSurfaceArea,
@@ -86,8 +123,8 @@ public sealed class DifferentialSelector
     }
 
     /// <summary>
-    /// Returns the ids of the scopes that have changed relative to the embedded manifest — the scan
-    /// mode's <c>*</c> markers.
+    /// Returns the scope ids belonging to forms that are new or changed relative to the snapshots —
+    /// used to render <c>*</c> markers in <c>--scan</c> mode.
     /// </summary>
     /// <param name="sourceFile">The target source file.</param>
     /// <param name="analysis">The current source analysis.</param>
@@ -96,34 +133,44 @@ public sealed class DifferentialSelector
     {
         ArgumentNullException.ThrowIfNull(sourceFile);
         ArgumentNullException.ThrowIfNull(analysis);
-        return ChangedScopesFor(sourceFile, analysis).AllScopeIds();
+
+        SnapshotHistory history = _snapshotStore.LoadHistory(_workspaceRoot, sourceFile);
+        if (!history.Exists)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        HashSet<string> changedFormKeys = new(StringComparer.Ordinal);
+        foreach (AnalyzedForm form in analysis.Forms)
+        {
+            if (!history.IsUnchangedForm(form.Namespace, form.Id, form.Hash))
+            {
+                changedFormKeys.Add(form.Key);
+            }
+        }
+
+        HashSet<string> scopeIds = new(StringComparer.Ordinal);
+        foreach (MutationSite site in analysis.Sites)
+        {
+            if (changedFormKeys.Contains(site.FormKey))
+            {
+                scopeIds.Add(site.ScopeId);
+            }
+        }
+
+        return scopeIds;
     }
 
-    private static bool IsFileFallbackScope(string scopeId)
-    {
-        return scopeId.StartsWith("file:", StringComparison.Ordinal);
-    }
-
-    private ChangedScopes ChangedScopesFor(string sourceFile, SourceAnalysis analysis)
-    {
-        return _changedScopeFinder.ChangedScopes(sourceFile, analysis);
-    }
-
-    private int MutationCount(SourceAnalysis analysis, IReadOnlySet<string> scopeIds)
-    {
-        return analysis.Sites.Count(site => scopeIds.Contains(site.ScopeId));
-    }
-
-    private DifferentialSelection NotDifferential(SourceAnalysis analysis)
+    private static DifferentialSelection NotDifferential(SourceAnalysis analysis)
     {
         return new DifferentialSelection(
             analysis.Sites,
-            false,
-            false,
-            false,
+            UnchangedModule: false,
+            ManifestExists: false,
+            ModuleHashChanged: false,
             analysis.Sites.Count,
-            0,
-            0,
-            0);
+            ChangedMutationSites: 0,
+            DifferentialSurfaceArea: 0,
+            ManifestViolatingSurfaceArea: 0);
     }
 }

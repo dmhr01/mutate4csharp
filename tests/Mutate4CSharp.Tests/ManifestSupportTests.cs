@@ -1,13 +1,11 @@
 namespace Microsoft.Mutate4CSharp.Tests;
 
 using Microsoft.Mutate4CSharp.Manifest;
-using Microsoft.Mutate4CSharp.Model;
 
 /// <summary>
-/// Faithful counterpart of mutate4java's <c>ManifestSupportTest</c>: writes an embedded manifest
-/// footer to a source file, then reads and strips it, asserting the round-trip preserves the
-/// manifest identity and that stripping restores the original source. The one intentional string
-/// adaptation is the renamed marker (<c>mutate4csharp-manifest</c>).
+/// Verifies legacy manifest stripping and confirms the embedded manifest writer has been removed
+/// (DD7): <see cref="ManifestSupport"/> strips LF and CRLF legacy footer comments in memory while
+/// leaving files without a manifest comment unmodified.
 /// </summary>
 public sealed class ManifestSupportTests : IDisposable
 {
@@ -16,7 +14,7 @@ public sealed class ManifestSupportTests : IDisposable
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ManifestSupportTests"/> class, creating a
-    /// per-test temporary directory (the analog of JUnit's <c>@TempDir</c>).
+    /// per-test temporary directory.
     /// </summary>
     public ManifestSupportTests()
     {
@@ -38,49 +36,36 @@ public sealed class ManifestSupportTests : IDisposable
     }
 
     /// <summary>
-    /// Writing embeds the manifest footer; stripping restores the original source; reading parses
-    /// the embedded manifest back to an equal value.
+    /// Legacy <c>/* mutate4csharp-manifest ... */</c> comments (LF or CRLF) are stripped in memory
+    /// while non-manifest source text is returned unchanged.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void WritesReadsAndStripsEmbeddedManifest()
+    public void StripsLegacyManifestFooterAndLeavesPlainSourceUnchanged()
     {
-        string sourceFile = Path.Combine(_tempDir, "Sample.cs");
-        string source =
-            """
-            namespace Demo;
+        string plain =
+            "namespace Demo;\n\npublic class Sample\n{\n    public bool Truthy()\n    {\n        return true;\n    }\n}\n";
 
-            public class Sample
-            {
-                public bool Truthy()
-                {
-                    return true;
-                }
-            }
+        _manifestSupport.StripManifest(plain).Should().Be(plain);
 
-            """;
-        File.WriteAllText(sourceFile, source);
-        DifferentialManifest manifest = new(
-            1,
-            "module-hash",
-            [new MutationScope("method:demo.Sample#truthy():4", "method", 4, 6, "scope-hash")]);
+        string withLfManifest = plain + "\n/* mutate4csharp-manifest\nversion=1\nmoduleHash=abc\n*/\n";
+        _manifestSupport.StripManifest(withLfManifest).Should().Be(plain);
 
-        _manifestSupport.Write(sourceFile, source, manifest);
+        string withCrlfManifest =
+            plain.Replace("\n", "\r\n", StringComparison.Ordinal)
+            + "\r\n/* mutate4csharp-manifest\r\nversion=1\r\nmoduleHash=abc\r\n*/\r\n";
+        _manifestSupport.StripManifest(withCrlfManifest).Should().Be(
+            plain.Replace("\n", "\r\n", StringComparison.Ordinal).TrimEnd() + "\n");
+    }
 
-        string withManifest = File.ReadAllText(sourceFile);
-        withManifest.Should().Contain("mutate4csharp-manifest");
-        _manifestSupport.StripManifest(withManifest).Should().Be(source.TrimEnd() + "\n");
-
-        DifferentialManifest? read = _manifestSupport.Read(sourceFile);
-        read.Should().NotBeNull();
-        DifferentialManifest parsed = read!;
-        parsed.Version.Should().Be(1);
-        parsed.ModuleHash.Should().Be("module-hash");
-        parsed.Scopes.Should().ContainSingle();
-        parsed.Scopes[0].Id.Should().Be("method:demo.Sample#truthy():4");
-        parsed.Scopes[0].Kind.Should().Be("method");
-        parsed.Scopes[0].StartLine.Should().Be(4);
-        parsed.Scopes[0].EndLine.Should().Be(6);
-        parsed.Scopes[0].SemanticHash.Should().Be("scope-hash");
+    /// <summary>
+    /// The embedded manifest writer API is removed so source files can never be stamped on disk.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void EmbeddedManifestWriterIsRemoved()
+    {
+        typeof(ManifestSupport).GetMethod("Write").Should().BeNull();
+        typeof(ManifestSupport).GetMethod("Read").Should().BeNull();
     }
 }

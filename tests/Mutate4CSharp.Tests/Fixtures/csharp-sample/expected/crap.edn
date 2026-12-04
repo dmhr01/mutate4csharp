@@ -1,0 +1,18 @@
+{:entries [
+  {:name "Unused", :namespace "Demo.Models.Order", :complexity 2, :coverage 0.0, :crap 6.0}
+  {:name "First", :namespace "Demo.Services.Big", :complexity 4, :coverage 100.0, :crap 4.0}
+  {:name "Second", :namespace "Demo.Services.Big", :complexity 4, :coverage 100.0, :crap 4.0}
+  {:name "Clamp", :namespace "Util", :complexity 3, :coverage 100.0, :crap 3.0}
+  {:name "Add", :namespace "Demo.Models.Order", :complexity 2, :coverage 100.0, :crap 2.0}
+  {:name "get_Total", :namespace "Demo.Models.Order", :complexity 2, :coverage 100.0, :crap 2.0}
+  {:name "IsLarge", :namespace "Demo.Models.Order", :complexity 2, :coverage 100.0, :crap 2.0}
+  {:name "Describe", :namespace "Demo.Models.Order.Line", :complexity 2, :coverage 100.0, :crap 2.0}
+  {:name "Set", :namespace "Demo.Models.Box", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Get", :namespace "Demo.Models.Box", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Echo", :namespace "Demo.Models.Outer.Inner", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Add", :namespace "Demo.Models.Order", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Boost", :namespace "Demo.Models.PriorityOrder", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Run", :namespace "Demo.Services.Handler", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Handle", :namespace "Demo.Services.DoubleHandler", :complexity 1, :coverage 100.0, :crap 1.0}
+  {:name "Save", :namespace "Demo.Services.SqlRepo", :complexity 1, :coverage 100.0, :crap 1.0}
+]}

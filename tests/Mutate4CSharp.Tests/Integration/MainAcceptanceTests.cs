@@ -4,6 +4,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Microsoft.Mutate4CSharp.Cli;
+using Microsoft.Mutate4CSharp.Model;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
 /// T18 end-to-end acceptance suite: the whole-tool black-box proof. Each fact generates a hermetic
@@ -349,6 +351,7 @@ public sealed class MainAcceptanceTests : IDisposable
         + "Coverage: 1 uncovered sites skipped.\n"
         + "Summary: 1 killed, 0 survived, 1 total.\n";
 
+    private readonly List<string> _extraTempDirs = [];
     private TestProject? _project;
 
     /// <summary>
@@ -359,13 +362,29 @@ public sealed class MainAcceptanceTests : IDisposable
     public void Dispose()
     {
         _project?.Dispose();
+        foreach (string dir in _extraTempDirs)
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
         GC.SuppressFinalize(this);
     }
 
     /// <summary>
-    /// A covered mutant the tests do not catch survives: the tool exits 3 with an empty stderr and the
-    /// byte-verbatim §13 report, whose fixed KILLED-then-SURVIVED order pins deterministic result
-    /// ordering across the two mutants.
+    /// A covered mutant the tests do not catch survives: the tool exits 3 with an empty stderr, the
+    /// byte-verbatim §13 report, and writes the snapshot recording the surviving mutant without
+    /// altering the source file.
     /// </summary>
     [Fact]
     [Trait("type", "IntegrationTests")]
@@ -375,6 +394,7 @@ public sealed class MainAcceptanceTests : IDisposable
             .WithProductionFile("Calculator.cs", TwoOperatorSource)
             .WithTestFile("CalculatorTests.cs", TwoOperatorTestSource)
             .Create();
+        byte[] sourceBefore = File.ReadAllBytes(_project.ProductionFile("Calculator.cs"));
 
         ToolResult result = RunTool(_project.Root, ProductionArgument(_project, "Calculator.cs"));
 
@@ -382,11 +402,17 @@ public sealed class MainAcceptanceTests : IDisposable
             3, "a covered mutant the tests do not catch survives; stderr was:\n{0}", result.StandardError);
         result.StandardError.Should().BeEmpty();
         NormalizeDurations(result.StandardOutput).Should().Be(ExpectedSurvivorReport);
+        File.ReadAllBytes(_project.ProductionFile("Calculator.cs")).Should().Equal(sourceBefore);
+
+        string snapshotPath = SnapshotPaths.SnapshotFilePath(_project.Root, "Sample.Calculator");
+        File.Exists(snapshotPath).Should().BeTrue("snapshots are still written on exit 3");
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(File.ReadAllText(snapshotPath))!;
+        snapshot.Outcomes.Values.Should().Contain("killed").And.Contain("survived");
     }
 
     /// <summary>
     /// A run whose only mutation site is uncovered is a clean pass: the tool exits 0 with the
-    /// byte-verbatim all-uncovered report and stamps the module manifest into the source file.
+    /// byte-verbatim all-uncovered report, writes the snapshot, and leaves the source file unchanged.
     /// </summary>
     [Fact]
     [Trait("type", "IntegrationTests")]
@@ -396,6 +422,7 @@ public sealed class MainAcceptanceTests : IDisposable
             .WithProductionFile("Calculator.cs", SingleAddSource)
             .WithTestFile("SmokeTests.cs", SmokeTestSource)
             .Create();
+        byte[] sourceBefore = File.ReadAllBytes(_project.ProductionFile("Calculator.cs"));
 
         ToolResult result = RunTool(_project.Root, ProductionArgument(_project, "Calculator.cs"));
 
@@ -403,8 +430,12 @@ public sealed class MainAcceptanceTests : IDisposable
             0, "an all-uncovered run has nothing to kill and passes; stderr was:\n{0}", result.StandardError);
         result.StandardError.Should().BeEmpty();
         NormalizeDurations(result.StandardOutput).Should().Be(ExpectedUncoveredReport);
-        File.ReadAllText(_project.ProductionFile("Calculator.cs"))
-            .Should().Contain("mutate4csharp-manifest", "an exit-0 run stamps the module manifest into the source");
+        File.ReadAllBytes(_project.ProductionFile("Calculator.cs")).Should().Equal(sourceBefore);
+
+        string snapshotPath = SnapshotPaths.SnapshotFilePath(_project.Root, "Sample.Calculator");
+        File.Exists(snapshotPath).Should().BeTrue("an exit-0 run writes the namespace snapshot");
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(File.ReadAllText(snapshotPath))!;
+        snapshot.Forms.Should().ContainSingle().Which.Uncovered.Should().Be(1);
     }
 
     /// <summary>
@@ -517,23 +548,32 @@ public sealed class MainAcceptanceTests : IDisposable
     /// Conflicting selection flags (<c>--scan</c> with <c>--update-manifest</c>) are a usage error: the
     /// tool exits 1 and reports the conflict on stderr. The stdout usage text is written with
     /// <c>WriteLine</c> (platform newline), so only the exit code and the stderr message are asserted.
+    /// Exit 1 must leave any pre-seeded <c>.metrics/mutate</c> snapshot byte-identical.
     /// </summary>
     [Fact]
     [Trait("type", "IntegrationTests")]
     public void ConflictingSelectionFlagsExitOne()
     {
         _project = new TestProjectFactory().Create();
+        string mutateDir = SnapshotPaths.MutateDirectory(_project.Root);
+        Directory.CreateDirectory(mutateDir);
+        string seededSnapshot = Path.Combine(mutateDir, "Sample.Calculator.edn");
+        const string seededContents =
+            "{:version 1 :tested-at \"2026-01-01T00:00:00+00:00\" :source \"Sample/Calculator.cs\" "
+            + ":namespace \"Sample.Calculator\" :outcomes {} :forms []}\n";
+        File.WriteAllText(seededSnapshot, seededContents);
 
         ToolResult result = RunTool(_project.Root, "Sample/Calculator.cs", "--scan", "--update-manifest");
 
         result.ExitCode.Should().Be(1);
         result.StandardError.Should().Contain("--scan may not be combined with --update-manifest");
+        File.ReadAllText(seededSnapshot).Should().Be(seededContents);
     }
 
     /// <summary>
     /// A1 — the canonical green success path: a covered boolean mutant the test kills and a second,
     /// uncovered boolean mutant. The tool exits 0 with the byte-verbatim §13 report — the UNCOVERED
-    /// line ordered before the KILLED line — and stamps the module manifest into the source.
+    /// line ordered before the KILLED line — writes the snapshot, and leaves the source untouched.
     /// </summary>
     [Fact]
     [Trait("type", "IntegrationTests")]
@@ -543,6 +583,7 @@ public sealed class MainAcceptanceTests : IDisposable
             .WithProductionFile("Calculator.cs", BooleanCoveredAndUncoveredSource)
             .WithTestFile("CalculatorTests.cs", BooleanExercisedTestSource)
             .Create();
+        byte[] sourceBefore = File.ReadAllBytes(_project.ProductionFile("Calculator.cs"));
 
         ToolResult result = RunTool(_project.Root, ProductionArgument(_project, "Calculator.cs"));
 
@@ -552,14 +593,16 @@ public sealed class MainAcceptanceTests : IDisposable
             result.StandardError);
         result.StandardError.Should().BeEmpty();
         NormalizeDurations(result.StandardOutput).Should().Be(ExpectedGreenKilledWithUncoveredReport);
-        File.ReadAllText(_project.ProductionFile("Calculator.cs"))
-            .Should().Contain("mutate4csharp-manifest", "an exit-0 run stamps the module manifest into the source");
+        File.ReadAllBytes(_project.ProductionFile("Calculator.cs")).Should().Equal(sourceBefore);
+
+        string snapshotPath = SnapshotPaths.SnapshotFilePath(_project.Root, "Sample.Calculator");
+        File.Exists(snapshotPath).Should().BeTrue("an exit-0 run writes the namespace snapshot");
     }
 
     /// <summary>
     /// A2 — a baseline whose test is red fails fast (§14 exit 2 via <c>BaselineRunner.Fail</c>): the
-    /// tool writes nothing to stdout and its stderr starts with the byte-verbatim <c>Baseline tests
-    /// failed.\n</c> line (the failing <c>dotnet test</c> output follows, so only the prefix is pinned).
+    /// tool writes nothing to stdout, its stderr starts with <c>Baseline tests failed.\n</c>, and
+    /// no snapshot is created.
     /// </summary>
     [Fact]
     [Trait("type", "IntegrationTests")]
@@ -576,13 +619,14 @@ public sealed class MainAcceptanceTests : IDisposable
             2, "a red baseline fails fast before any mutant runs; stderr was:\n{0}", result.StandardError);
         result.StandardOutput.Should().BeEmpty();
         result.StandardError.Should().StartWith("Baseline tests failed.\n");
+        Directory.Exists(SnapshotPaths.MutateDirectory(_project.Root)).Should().BeFalse();
     }
 
     /// <summary>
     /// A3 — <c>--update-manifest</c> short-circuits before the module check and baseline (T15
     /// ordering): run against a project whose test would fail the baseline, it still exits 0, writes
-    /// only the <c>Updated manifest for …</c> line to stdout, stamps the manifest into the source, and
-    /// never touches stderr — proving the tests were not run.
+    /// only the <c>Updated manifest for …</c> line to stdout, writes the snapshot, leaves the source
+    /// untouched, and never touches stderr — proving the tests were not run.
     /// </summary>
     [Fact]
     [Trait("type", "IntegrationTests")]
@@ -592,6 +636,7 @@ public sealed class MainAcceptanceTests : IDisposable
             .WithProductionFile("Calculator.cs", SingleAddSource)
             .WithTestFile("CalculatorTests.cs", SingleAddFailingTestSource)
             .Create();
+        byte[] sourceBefore = File.ReadAllBytes(_project.ProductionFile("Calculator.cs"));
 
         ToolResult result = RunTool(
             _project.Root, ProductionArgument(_project, "Calculator.cs"), "--update-manifest");
@@ -602,8 +647,74 @@ public sealed class MainAcceptanceTests : IDisposable
             result.StandardError);
         result.StandardOutput.Should().Be("Updated manifest for Sample/Calculator.cs\n");
         result.StandardError.Should().BeEmpty();
-        File.ReadAllText(_project.ProductionFile("Calculator.cs"))
-            .Should().Contain("mutate4csharp-manifest", "update-manifest stamps the module manifest into the source");
+        File.ReadAllBytes(_project.ProductionFile("Calculator.cs")).Should().Equal(sourceBefore);
+        File.Exists(SnapshotPaths.SnapshotFilePath(_project.Root, "Sample.Calculator")).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// <c>--scan</c> prints sites without running tests or creating any snapshot or source changes.
+    /// </summary>
+    [Fact]
+    [Trait("type", "IntegrationTests")]
+    public void ScanWritesNothingAndExitsZero()
+    {
+        _project = new TestProjectFactory()
+            .WithProductionFile("Calculator.cs", SingleAddSource)
+            .WithTestFile("CalculatorTests.cs", SingleAddFailingTestSource)
+            .Create();
+        byte[] sourceBefore = File.ReadAllBytes(_project.ProductionFile("Calculator.cs"));
+
+        ToolResult result = RunTool(_project.Root, ProductionArgument(_project, "Calculator.cs"), "--scan");
+
+        result.ExitCode.Should().Be(0);
+        result.StandardError.Should().BeEmpty();
+        result.StandardOutput.Should().Contain("Scan: 1 mutation sites in Sample/Calculator.cs");
+        File.ReadAllBytes(_project.ProductionFile("Calculator.cs")).Should().Equal(sourceBefore);
+        Directory.Exists(SnapshotPaths.MutateDirectory(_project.Root)).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// End-to-end verification against the copied shared contract fixture: running
+    /// <c>mutate4csharp</c> on <c>src/Sample/Models/Order.cs</c> exits 3, leaves the source file
+    /// byte-identical, emits <c>Demo.Models.Order.edn</c> and <c>Demo.Models.Order.Line.edn</c>
+    /// matching the reference snapshots byte-for-byte (modulo <c>:tested-at</c>), and retries only
+    /// previously surviving sites on an unchanged rerun.
+    /// </summary>
+    [Fact]
+    [Trait("type", "IntegrationTests")]
+    public void ContractFixtureOrderEndToEndMatchesReferenceSnapshotsAndRetriesOnlySurvivors()
+    {
+        string fixtureSource = LocateFixtureRoot();
+        string workspace = Path.Combine(Path.GetTempPath(), "m4cs-fixture-e2e-" + Guid.NewGuid().ToString("N"));
+        _extraTempDirs.Add(workspace);
+        CopyDirectoryPreservingBytes(fixtureSource, workspace);
+
+        string orderFile = Path.Combine(workspace, "src", "Sample", "Models", "Order.cs");
+        byte[] orderBefore = File.ReadAllBytes(orderFile);
+
+        ToolResult firstRun = RunTool(workspace, "src/Sample/Models/Order.cs");
+
+        firstRun.ExitCode.Should().Be(3, "two mutants in Order.IsLarge survive; stderr:\n{0}", firstRun.StandardError);
+        firstRun.StandardError.Should().BeEmpty();
+        File.ReadAllBytes(orderFile).Should().Equal(orderBefore);
+
+        string actualOrder = NormalizeTestedAt(
+            File.ReadAllText(SnapshotPaths.SnapshotFilePath(workspace, "Demo.Models.Order")));
+        string expectedOrder = File.ReadAllText(
+            Path.Combine(fixtureSource, "expected", "mutate", "Demo.Models.Order.edn"));
+        actualOrder.Should().Be(expectedOrder);
+
+        string actualLine = NormalizeTestedAt(
+            File.ReadAllText(SnapshotPaths.SnapshotFilePath(workspace, "Demo.Models.Order.Line")));
+        string expectedLine = File.ReadAllText(
+            Path.Combine(fixtureSource, "expected", "mutate", "Demo.Models.Order.Line.edn"));
+        actualLine.Should().Be(expectedLine);
+
+        ToolResult secondRun = RunTool(workspace, "src/Sample/Models/Order.cs");
+
+        secondRun.ExitCode.Should().Be(3, "the two survivors are retried on an unchanged rerun");
+        secondRun.StandardOutput.Should().Contain("Summary: 0 killed, 2 survived, 2 total.");
+        File.ReadAllBytes(orderFile).Should().Equal(orderBefore);
     }
 
     /// <summary>
@@ -681,6 +792,46 @@ public sealed class MainAcceptanceTests : IDisposable
         report = Regex.Replace(report, @"passed in \d+ ms", "passed in <N> ms");
         report = Regex.Replace(report, @"\(\d+ ms\)", "(<N> ms)");
         return report;
+    }
+
+    private static string NormalizeTestedAt(string edn)
+    {
+        return Regex.Replace(edn, @":tested-at ""[^""]+""", ":tested-at \"2026-12-04T00:00:00+00:00\"");
+    }
+
+    private static string LocateFixtureRoot()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Fixtures", "csharp-sample");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate Fixtures/csharp-sample.");
+    }
+
+    private static void CopyDirectoryPreservingBytes(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            string relative = Path.GetRelativePath(sourceDir, file);
+            if (relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar])
+                .Any(segment => segment is "bin" or "obj" or "TestResults" or "expected"))
+            {
+                continue;
+            }
+
+            string target = Path.Combine(destinationDir, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
     }
 
     private static ToolResult RunTool(string workingDirectory, params string[] toolArguments)

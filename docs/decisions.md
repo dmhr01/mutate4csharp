@@ -252,9 +252,47 @@ The fidelity mandate is "every mutate4java test → a faithful C# counterpart." 
   (CliExecution-scope); **A7** guarded real-timeout IT.
 - **Testability seam (A4).** `ProcessTestCommandExecutor.Command` (get-only `IReadOnlyList<string>?`,
   `null` on the raw-launcher path, **never read by `RunTests`**) exposes the constructed argv so the
-  DD3 `WithTestProject` / A9 `WithCommand` argv is assertable without spawning. `public` is mandated by
+  DD3 `WithTestProject` / A9 `WithCommand` argv is assertable without spawning.   `public` is mandated by
   the no-`internal` guardrail; it carries the command as executor state, which is **more** faithful
   than the earlier omission (Java's `ProcessTestCommandExecutor` holds the override in a private
   write-but-never-read field). `ProcessTestCommandFactory.ShellCommand` is the single OS-detected
   shell-argv source of truth (`cmd.exe /c` / `/bin/sh -lc`) shared by `Command` and the spawn path —
   byte-identical A9 behavior.
+
+## Approved metrics-pipeline departures (OpenSpec `csharp-metrics-pipeline`, DD6–DD8)
+
+The following three departures revise the original embedded-manifest persistence model so
+`mutate4csharp` produces shared `.metrics/mutate/<namespace>.edn` data for `uml-viewer` while
+keeping CLI flags, stdout report formatting, and exit codes compatible:
+
+6. **DD6 — Per-namespace `.metrics/mutate/<namespace>.edn` snapshots (replacing embedded manifest
+   format).** Instead of storing `MutationScope` manifests in source files, `mutate4csharp` emits one
+   EDN file per dotted enclosing type namespace (generic arity stripped, e.g. `Demo.Models.Order`,
+   `Demo.Models.Order.Line`) under `.metrics/mutate/<namespace>.edn`, rejecting unsafe namespace
+   strings (`..`, `/`, `\`, `:`, empty segments, path traversal). Forms use CLR member names
+   matching `crap4csharp` (`defn/<Name>` when `public`, `defn-/<Name>` otherwise; constructors
+   `.ctor`/`.cctor`, finalizer `Finalize`, accessors `get_*`/`set_*`/`add_*`/`remove_*`, indexers
+   `Item` or `[IndexerName]`, operators `op_*`). Lambdas, anonymous methods, and local functions fold
+   into their enclosing member form; field/event-field initializers emit forms only when carrying at
+   least one mutation site; bodied callable/accessor forms with zero sites still emit with `:sites 0`.
+   Outcome keys are compact JSON arrays
+   `["<file>","<namespace>","<formId>",<start>,<end>,"<original>","<replacement>"]` (workspace-relative
+   `/` paths, unescaped operators, mapped to `:killed` including timeouts, or `:survived`; uncovered
+   sites have no outcome entry). Multi-file merges (partial types, `--lines`) preserve untouched files
+   and out-of-range lines, and empty snapshots are deleted.
+7. **DD7 — Removal of the embedded manifest writer (source files untouched on disk).** `ManifestWriter`
+   and `ManifestSupport.Write` are removed so `mutate4csharp` never mutates user `.cs` files on disk
+   (a clean run leaves source files byte-identical). `ManifestSupport.StripManifest` is retained for
+   backward compatibility and passed into `RoslynSourceCompiler` so any legacy
+   `/* mutate4csharp-manifest ... */` footer comment is stripped in memory during analysis (preserving
+   hashes and character offsets) without touching the file on disk.
+8. **DD8 — Snapshot-based per-site differential selection and persistence on exit `0` and `3`.**
+   Default runs and `--since-last-run` read `.metrics/mutate/*.edn` and skip only unchanged-hash forms'
+   previously `:killed` sites, while re-running new forms, changed-hash forms, previously `:survived`
+   sites, and previously uncovered/unclassified sites (`--mutate-all` ignores snapshots; `--lines`
+   without `--since-last-run` selects requested lines non-differentially while preserving snapshot
+   entries outside `--lines`). `--scan` marks sites in new or changed forms with `*` without writing
+   any snapshots or source changes. `--update-manifest` refreshes form hashes in `.metrics/mutate/*.edn`
+   without running tests, carrying forward outcomes only for unchanged-hash forms. Snapshots are
+   written on both exit `0` (clean/all-uncovered) and exit `3` (survivors present), and never written
+   on `--scan`, usage errors (exit `1`), or failed baselines / DD2 failures (exit `2`).

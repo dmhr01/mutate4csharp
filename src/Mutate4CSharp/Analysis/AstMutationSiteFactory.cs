@@ -147,6 +147,21 @@ public sealed class AstMutationSiteFactory
     {
         int lineNumber = _tree.GetLineSpan(TextSpan.FromBounds(start, start)).StartLinePosition.Line + 1;
         ScopeRef scope = _scopeTracker.CurrentScope;
-        return new MutationSite(_file, lineNumber, start, end, original, replacement, description, scope.Id, scope.Kind, scope.StartLine, scope.EndLine);
+        AnalyzedForm form = _scopeTracker.ClaimCurrentForm();
+        return new MutationSite(
+            _file,
+            lineNumber,
+            start,
+            end,
+            original,
+            replacement,
+            description,
+            scope.Id,
+            scope.Kind,
+            scope.StartLine,
+            scope.EndLine,
+            form.Key,
+            form.Namespace,
+            form.Id);
     }
 }

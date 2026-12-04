@@ -76,7 +76,20 @@ public sealed class RoslynSourceCompiler
     public CompiledSource Compile(string file)
     {
         ArgumentNullException.ThrowIfNull(file);
-        SyntaxTree tree = CSharpSyntaxTree.ParseText(File.ReadAllText(file), path: file);
+        return Compile(file, File.ReadAllText(file));
+    }
+
+    /// <summary>
+    /// Parses and resolves the supplied source text for the given file path into a <see cref="CompiledSource"/>.
+    /// </summary>
+    /// <param name="file">The path to the C# source file (used for owning-project lookup and syntax-tree path).</param>
+    /// <param name="sourceText">The source text to compile (for example with any legacy manifest stripped).</param>
+    /// <returns>The parsed compilation-unit root and the resolved semantic model for the file.</returns>
+    public CompiledSource Compile(string file, string sourceText)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(sourceText);
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(sourceText, path: file);
 
         // DD5: inject the owning-project global/implicit using context as a context-only tree, so
         // implicit-using-dependent BCL types bind for the target tree's semantic model.
