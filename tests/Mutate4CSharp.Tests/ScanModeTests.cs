@@ -74,7 +74,7 @@ public sealed class ScanModeTests : IDisposable
             "Scan: 2 mutation sites in Sample.cs\n"
             + "* Sample.cs:5 replace - with +\n"
             + "* Sample.cs:5 replace 1 with 0\n"
-            + "* indicates a scope that differs from the embedded manifest.\n");
+            + "* indicates a scope that differs from the snapshot.\n");
         File.ReadAllText(snapshotPath).Should().Be(beforeSnapshot);
         File.ReadAllText(_sourceFile).Should().Be(modifiedSource);
     }

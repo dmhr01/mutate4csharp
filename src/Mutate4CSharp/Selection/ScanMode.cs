@@ -4,7 +4,7 @@ using Microsoft.Mutate4CSharp.Model;
 
 /// <summary>
 /// Drives <c>--scan</c> mode: line-filters the discovered sites and renders them through
-/// <see cref="ScanReportFormatter"/>, marking scopes that differ from the embedded manifest. Faithful
+/// <see cref="ScanReportFormatter"/>, marking scopes that differ from the snapshot. Faithful
 /// port of mutate4java's <c>ScanMode</c>.
 /// </summary>
 /// <remarks>

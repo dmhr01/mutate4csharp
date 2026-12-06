@@ -164,7 +164,8 @@ public sealed class SnapshotBuilder
             readonlyForms,
             outcomes,
             selectedLines,
-            lineScoped ? BuildOutsideLinesPredicate(analysis, parsed.Lines, prior) : null);
+            currentForms: analysis.Forms,
+            currentSites: analysis.Sites);
     }
 
     /// <summary>
@@ -280,51 +281,5 @@ public sealed class SnapshotBuilder
         }
 
         return false;
-    }
-
-    private static Func<string, bool> BuildOutsideLinesPredicate(
-        SourceAnalysis analysis,
-        IReadOnlySet<int> selectedLines,
-        SnapshotHistory prior)
-    {
-        int[] lineStarts = ComputeLineStartOffsets(analysis.SourceWithoutManifest);
-        return siteId =>
-        {
-            if (!SiteIdentity.TryParseFields(siteId, out _, out string ns, out int offset))
-            {
-                return true;
-            }
-
-            if (offset >= 0 && offset <= analysis.SourceWithoutManifest.Length)
-            {
-                int currentLine = OffsetToLine(lineStarts, offset);
-                return !selectedLines.Contains(currentLine);
-            }
-
-            PriorSnapshotForm? owningPrior = prior.Forms.FirstOrDefault(f =>
-                string.Equals(f.Namespace, ns, StringComparison.Ordinal));
-            return owningPrior is null
-                || !IntersectsLines(owningPrior.Form.Line, owningPrior.Form.EndLine, selectedLines);
-        };
-    }
-
-    private static int[] ComputeLineStartOffsets(string text)
-    {
-        List<int> starts = [0];
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] == '\n')
-            {
-                starts.Add(i + 1);
-            }
-        }
-
-        return [.. starts];
-    }
-
-    private static int OffsetToLine(int[] lineStarts, int offset)
-    {
-        int idx = Array.BinarySearch(lineStarts, offset);
-        return idx >= 0 ? idx + 1 : ~idx;
     }
 }

@@ -315,6 +315,137 @@ public sealed class SnapshotStoreTests : IDisposable
     }
 
     /// <summary>
+    /// A scoped run after line shifts replaces the selected form once and preserves the other form.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void PreservesUnselectedFormWhenSourceLinesShift()
+    {
+        string file = WriteFile(
+            "src/Demo/Two.cs",
+            "namespace Demo;\n\npublic class Two\n{\n    public int First(int v) => v + 1;\n    public int Second(int v) => v + 2;\n}\n");
+
+        MutationCatalog catalog = new();
+        SnapshotBuilder builder = new(new SnapshotStore());
+        SourceAnalysis initial = catalog.Analyze(file);
+
+        builder.WriteRunSnapshot(
+            _tempDir,
+            file,
+            initial,
+            CliArgumentsParser.Parse(["src/Demo/Two.cs"]),
+            [.. initial.Sites.Select((site, index) => new MutationResult(site, true, 5, false, index, initial.Sites.Count))]);
+
+        string shiftedSource = "// inserted line 1\n// inserted line 2\n// inserted line 3\n// inserted line 4\n// inserted line 5\n"
+            + File.ReadAllText(file);
+        WriteFile("src/Demo/Two.cs", shiftedSource);
+        SourceAnalysis shifted = catalog.Analyze(file);
+        AnalyzedForm first = shifted.Forms.Should().ContainSingle(form => form.Id == "defn/First").Subject;
+        List<MutationSite> firstSites = [.. shifted.Sites.Where(site => site.FormKey == first.Key)];
+        string firstLine = first.StartLine.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        builder.WriteRunSnapshot(
+            _tempDir,
+            file,
+            shifted,
+            CliArgumentsParser.Parse(["src/Demo/Two.cs", "--lines", firstLine]),
+            [.. firstSites.Select((site, index) => new MutationResult(site, false, 5, false, index, firstSites.Count))]);
+
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(
+            File.ReadAllText(SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Two")))!;
+
+        snapshot.Forms.Should().HaveCount(2);
+        snapshot.Forms.Select(form => form.Id).Should().BeEquivalentTo("defn/First", "defn/Second");
+        snapshot.Forms.Single(form => form.Id == "defn/First").Survived.Should().BeGreaterThan(0);
+        snapshot.Forms.Single(form => form.Id == "defn/Second").Killed.Should().BeGreaterThan(0);
+        string[] oldFirstSiteIds = [.. initial.Sites
+            .Where(site => site.FormId == "defn/First")
+            .Select(site => SiteIdentity.Format(_tempDir, site))];
+        string[] oldSecondSiteIds = [.. initial.Sites
+            .Where(site => site.FormId == "defn/Second")
+            .Select(site => SiteIdentity.Format(_tempDir, site))];
+        snapshot.Outcomes.Keys.Should().Contain(oldSecondSiteIds);
+        snapshot.Outcomes.Keys.Should().NotContain(oldFirstSiteIds);
+        snapshot.Outcomes.Values.Should().Contain("survived").And.Contain("killed");
+    }
+
+    /// <summary>
+    /// Scoped updates distinguish overloaded forms by their hashes when their display ids match.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void ReconcilesUnchangedOverloadsByHash()
+    {
+        string file = WriteFile(
+            "src/Demo/Overloads.cs",
+            "namespace Demo;\n\npublic class Overloads\n{\n    public int Calculate(int value) => value + 1;\n    public int Calculate(int value, int offset) => value + offset;\n}\n");
+
+        MutationCatalog catalog = new();
+        SnapshotBuilder builder = new(new SnapshotStore());
+        SourceAnalysis initial = catalog.Analyze(file);
+        builder.WriteRunSnapshot(
+            _tempDir,
+            file,
+            initial,
+            CliArgumentsParser.Parse(["src/Demo/Overloads.cs"]),
+            [.. initial.Sites.Select((site, index) => new MutationResult(site, true, 5, false, index, initial.Sites.Count))]);
+
+        AnalyzedForm selected = initial.Forms.Should().ContainSingle(form => form.StartLine == 6).Subject;
+        List<MutationSite> selectedSites = [.. initial.Sites.Where(site => site.FormKey == selected.Key)];
+        builder.WriteRunSnapshot(
+            _tempDir,
+            file,
+            initial,
+            CliArgumentsParser.Parse(["src/Demo/Overloads.cs", "--lines", selected.StartLine.ToString(System.Globalization.CultureInfo.InvariantCulture)]),
+            [.. selectedSites.Select((site, index) => new MutationResult(site, false, 5, false, index, selectedSites.Count))]);
+
+        NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(
+            File.ReadAllText(SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Overloads")))!;
+
+        snapshot.Forms.Should().HaveCount(2);
+        snapshot.Forms.Should().ContainSingle(form => form.Id == selected.Id && form.Line == selected.StartLine && form.Survived > 0);
+        snapshot.Forms.Should().ContainSingle(form => form.Id == selected.Id && form.Line == 5 && form.Killed > 0);
+    }
+
+    /// <summary>
+    /// Scoped updates fail visibly when changed overloads cannot be matched safely.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void RejectsAmbiguousChangedOverloads()
+    {
+        string file = WriteFile(
+            "src/Demo/Overloads.cs",
+            "namespace Demo;\n\npublic class Overloads\n{\n    public int Calculate(int value) => value + 1;\n    public int Calculate(int value, int offset) => value + offset;\n}\n");
+
+        MutationCatalog catalog = new();
+        SnapshotBuilder builder = new(new SnapshotStore());
+        SourceAnalysis initial = catalog.Analyze(file);
+        builder.WriteRunSnapshot(
+            _tempDir,
+            file,
+            initial,
+            CliArgumentsParser.Parse(["src/Demo/Overloads.cs"]),
+            [.. initial.Sites.Select((site, index) => new MutationResult(site, true, 5, false, index, initial.Sites.Count))]);
+
+        WriteFile(
+            "src/Demo/Overloads.cs",
+            "namespace Demo;\n\npublic class Overloads\n{\n    public int Calculate(int value) => value - 1;\n    public int Calculate(int value, int offset) => value - offset;\n}\n");
+        SourceAnalysis changed = catalog.Analyze(file);
+        AnalyzedForm selected = changed.Forms.Should().ContainSingle(form => form.StartLine == 5).Subject;
+        List<MutationSite> selectedSites = [.. changed.Sites.Where(site => site.FormKey == selected.Key)];
+
+        Action update = () => builder.WriteRunSnapshot(
+            _tempDir,
+            file,
+            changed,
+            CliArgumentsParser.Parse(["src/Demo/Overloads.cs", "--lines", selected.StartLine.ToString(System.Globalization.CultureInfo.InvariantCulture)]),
+            [.. selectedSites.Select((site, index) => new MutationResult(site, false, 5, false, index, selectedSites.Count))]);
+
+        update.Should().Throw<InvalidOperationException>().WithMessage("*Calculate*ambiguous*");
+    }
+
+    /// <summary>
     /// Removing all forms for a namespace from its source file deletes the now-empty snapshot file.
     /// </summary>
     [Fact]

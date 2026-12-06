@@ -7,7 +7,7 @@ using Microsoft.Mutate4CSharp.Model;
 /// <summary>
 /// Renders the <c>--scan</c> report (spec §13.2): a header line plus one workspace-relative line per
 /// mutation site in source order, each prefixed <c>*</c> when its scope differs from the embedded
-/// manifest. Faithful port of mutate4java's <c>ScanReportFormatter</c>, including the explicit
+/// snapshot. Faithful port of mutate4java's <c>ScanReportFormatter</c>, including the explicit
 /// backslash-to-forward-slash normalization so the report reads identically on any OS.
 /// </summary>
 public sealed class ScanReportFormatter
@@ -29,7 +29,7 @@ public sealed class ScanReportFormatter
     /// </summary>
     /// <param name="sourceFile">The target source file.</param>
     /// <param name="sites">The mutation sites, in source order.</param>
-    /// <param name="changedScopes">The scope ids that differ from the embedded manifest.</param>
+    /// <param name="changedScopes">The scope ids that differ from the snapshot.</param>
     /// <returns>The rendered scan report.</returns>
     public string Format(string sourceFile, IReadOnlyList<MutationSite> sites, IReadOnlySet<string> changedScopes)
     {
@@ -49,7 +49,7 @@ public sealed class ScanReportFormatter
 
         if (changedScopes.Count > 0)
         {
-            report.Append("* indicates a scope that differs from the embedded manifest.\n");
+            report.Append("* indicates a scope that differs from the snapshot.\n");
         }
 
         return report.ToString();

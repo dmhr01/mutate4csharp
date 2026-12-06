@@ -92,8 +92,29 @@ public static class SiteIdentity
         out string @namespace,
         out int startOffset)
     {
+        return TryParseFields(siteId, out file, out @namespace, out _, out startOffset);
+    }
+
+    /// <summary>
+    /// Extracts the file path, namespace, form identifier, and character start offset from a site
+    /// identity.
+    /// </summary>
+    /// <param name="siteId">The serialized site identity string.</param>
+    /// <param name="file">The parsed workspace-relative file path.</param>
+    /// <param name="namespace">The parsed enclosing type namespace.</param>
+    /// <param name="formId">The parsed EDN form identifier.</param>
+    /// <param name="startOffset">The parsed character start offset.</param>
+    /// <returns><see langword="true"/> when the identity contains the required fields.</returns>
+    public static bool TryParseFields(
+        string siteId,
+        out string file,
+        out string @namespace,
+        out string formId,
+        out int startOffset)
+    {
         file = string.Empty;
         @namespace = string.Empty;
+        formId = string.Empty;
         startOffset = -1;
         if (string.IsNullOrEmpty(siteId))
         {
@@ -111,6 +132,7 @@ public static class SiteIdentity
 
             if (root[0].ValueKind != JsonValueKind.String
                 || root[1].ValueKind != JsonValueKind.String
+                || root[2].ValueKind != JsonValueKind.String
                 || root[3].ValueKind != JsonValueKind.Number
                 || !root[3].TryGetInt32(out int parsedStart))
             {
@@ -119,6 +141,7 @@ public static class SiteIdentity
 
             file = root[0].GetString()!.Replace('\\', '/');
             @namespace = root[1].GetString()!;
+            formId = root[2].GetString()!;
             startOffset = parsedStart;
             return true;
         }

@@ -135,11 +135,6 @@ public sealed class DifferentialSelector
         ArgumentNullException.ThrowIfNull(analysis);
 
         SnapshotHistory history = _snapshotStore.LoadHistory(_workspaceRoot, sourceFile);
-        if (!history.Exists)
-        {
-            return new HashSet<string>(StringComparer.Ordinal);
-        }
-
         HashSet<string> changedFormKeys = new(StringComparer.Ordinal);
         foreach (AnalyzedForm form in analysis.Forms)
         {

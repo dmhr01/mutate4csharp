@@ -84,6 +84,12 @@ public sealed class SnapshotStore
     /// Optional predicate identifying whether a prior outcome key for <paramref name="sourceFile"/>
     /// lies outside <paramref name="selectedLines"/> and should be preserved.
     /// </param>
+    /// <param name="currentForms">
+    /// All forms in the current analysis, used to reconcile scoped updates after line shifts.
+    /// </param>
+    /// <param name="currentSites">
+    /// All mutation sites in the current analysis, used to disambiguate overloaded form outcomes.
+    /// </param>
     /// <returns>The list of snapshot paths written during this update.</returns>
     public IReadOnlyList<string> WriteResults(
         string workspaceRoot,
@@ -91,7 +97,9 @@ public sealed class SnapshotStore
         IReadOnlyDictionary<string, IReadOnlyList<SnapshotForm>> forms,
         IReadOnlyDictionary<string, string> outcomes,
         IReadOnlySet<int>? selectedLines = null,
-        Func<string, bool>? isOutcomeOutsideSelectedLines = null)
+        Func<string, bool>? isOutcomeOutsideSelectedLines = null,
+        IReadOnlyList<AnalyzedForm>? currentForms = null,
+        IReadOnlyList<MutationSite>? currentSites = null)
     {
         ArgumentNullException.ThrowIfNull(workspaceRoot);
         ArgumentNullException.ThrowIfNull(sourceFile);
@@ -102,6 +110,27 @@ public sealed class SnapshotStore
         bool lineScoped = selectedLines is { Count: > 0 };
 
         List<(string Path, NamespaceSnapshot Data)> existing = LoadAllSnapshots(workspaceRoot);
+        Dictionary<FormIdentity, string> priorFormMatches = lineScoped && currentForms is not null
+            ? MatchPriorForms(existing, fileKey, currentForms)
+            : [];
+        HashSet<string> selectedFormKeys = lineScoped && currentForms is not null
+            ? GetSelectedFormKeys(forms, currentForms, fileKey)
+            : new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<(string Namespace, string Id), List<AnalyzedForm>> currentFormsById =
+            currentForms?.GroupBy(form => (form.Namespace, form.Id))
+                .ToDictionary(group => group.Key, group => group.ToList())
+            ?? [];
+        Dictionary<string, string> currentSiteFormKeys = currentSites?.ToDictionary(
+            site => SiteIdentity.Format(
+                fileKey,
+                site.FormNamespace,
+                site.FormId,
+                site.Start,
+                site.End,
+                site.OriginalText,
+                site.ReplacementText),
+            site => site.FormKey,
+            StringComparer.Ordinal) ?? [];
         Dictionary<string, List<SnapshotForm>> retainedFormsByNs = new(StringComparer.Ordinal);
         Dictionary<string, Dictionary<string, string>> retainedOutcomesByNs = new(StringComparer.Ordinal);
         HashSet<string> previousNamespaces = new(StringComparer.Ordinal);
@@ -122,6 +151,15 @@ public sealed class SnapshotStore
                 {
                     keptForms.Add(form with { File = formFile });
                 }
+                else if (lineScoped && currentForms is not null)
+                {
+                    FormIdentity identity = new(ns, form.Id, form.Hash);
+                    if (!priorFormMatches.TryGetValue(identity, out string? currentKey)
+                        || !selectedFormKeys.Contains(currentKey))
+                    {
+                        keptForms.Add(form with { File = formFile });
+                    }
+                }
                 else if (selectedLines is not null
                     && selectedLines.Count > 0
                     && !IntersectsLines(form.Line, form.EndLine, selectedLines))
@@ -139,7 +177,12 @@ public sealed class SnapshotStore
                 retainedOutcomesByNs.GetValueOrDefault(ns) ?? new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (KeyValuePair<string, string> entry in data.Outcomes)
             {
-                if (!SiteIdentity.TryParseFields(entry.Key, out string outcomeFile, out _, out _))
+                if (!SiteIdentity.TryParseFields(
+                        entry.Key,
+                        out string outcomeFile,
+                        out string outcomeNamespace,
+                        out string formId,
+                        out _))
                 {
                     keptOutcomes[entry.Key] = entry.Value;
                     continue;
@@ -149,7 +192,22 @@ public sealed class SnapshotStore
                 {
                     keptOutcomes[entry.Key] = entry.Value;
                 }
-                else if (lineScoped && isOutcomeOutsideSelectedLines is not null && isOutcomeOutsideSelectedLines(entry.Key))
+                else if (lineScoped && currentForms is not null
+                    && IsOutcomeOutsideSelectedForms(
+                        entry.Key,
+                        outcomeNamespace,
+                        formId,
+                        fileKey,
+                        currentSiteFormKeys,
+                        currentFormsById,
+                        selectedFormKeys,
+                        outcomes))
+                {
+                    keptOutcomes[entry.Key] = entry.Value;
+                }
+                else if (lineScoped && currentForms is null
+                    && isOutcomeOutsideSelectedLines is not null
+                    && isOutcomeOutsideSelectedLines(entry.Key))
                 {
                     keptOutcomes[entry.Key] = entry.Value;
                 }
@@ -260,6 +318,149 @@ public sealed class SnapshotStore
         RemoveEmptySubdirectories(SnapshotPaths.MutateDirectory(workspaceRoot));
         return written;
     }
+
+    private static Dictionary<FormIdentity, string> MatchPriorForms(
+        IReadOnlyList<(string Path, NamespaceSnapshot Data)> existing,
+        string fileKey,
+        IReadOnlyList<AnalyzedForm> currentForms)
+    {
+        List<PriorSnapshotForm> priorForms = [];
+        foreach ((string _, NamespaceSnapshot data) in existing)
+        {
+            foreach (SnapshotForm form in data.Forms)
+            {
+                if (string.Equals(FormFile(form, data), fileKey, StringComparison.Ordinal))
+                {
+                    priorForms.Add(new PriorSnapshotForm(data.Namespace, form));
+                }
+            }
+        }
+
+        Dictionary<FormIdentity, string> matches = [];
+        foreach (IGrouping<(string Namespace, string Id), PriorSnapshotForm> group in
+                 priorForms.GroupBy(form => (form.Namespace, form.Form.Id)))
+        {
+            List<PriorSnapshotForm> unmatchedPrior = [.. group];
+            List<AnalyzedForm> unmatchedCurrent = [.. currentForms.Where(form =>
+                string.Equals(form.Namespace, group.Key.Namespace, StringComparison.Ordinal)
+                && string.Equals(form.Id, group.Key.Id, StringComparison.Ordinal))];
+
+            EnsureUniqueFormIdentities(unmatchedPrior, unmatchedCurrent, fileKey, group.Key.Id);
+
+            foreach (PriorSnapshotForm prior in unmatchedPrior.ToArray())
+            {
+                AnalyzedForm? current = unmatchedCurrent.SingleOrDefault(form =>
+                    string.Equals(form.Hash, prior.Form.Hash, StringComparison.Ordinal));
+                if (current is null)
+                {
+                    continue;
+                }
+
+                matches.Add(new FormIdentity(prior.Namespace, prior.Form.Id, prior.Form.Hash), current.Key);
+                unmatchedPrior.Remove(prior);
+                unmatchedCurrent.Remove(current);
+            }
+
+            if (unmatchedPrior.Count == 1 && unmatchedCurrent.Count == 1)
+            {
+                PriorSnapshotForm prior = unmatchedPrior[0];
+                matches.Add(new FormIdentity(prior.Namespace, prior.Form.Id, prior.Form.Hash), unmatchedCurrent[0].Key);
+            }
+            else if (unmatchedPrior.Count > 0 && unmatchedCurrent.Count > 0)
+            {
+                throw AmbiguousFormMatch(fileKey, group.Key.Namespace, group.Key.Id);
+            }
+        }
+
+        return matches;
+    }
+
+    private static void EnsureUniqueFormIdentities(
+        List<PriorSnapshotForm> priorForms,
+        List<AnalyzedForm> currentForms,
+        string fileKey,
+        string formId)
+    {
+        bool duplicatePrior = priorForms
+            .GroupBy(form => new FormIdentity(form.Namespace, form.Form.Id, form.Form.Hash))
+            .Any(group => group.Count() > 1);
+        bool duplicateCurrent = currentForms
+            .GroupBy(form => new FormIdentity(form.Namespace, form.Id, form.Hash))
+            .Any(group => group.Count() > 1);
+
+        if (duplicatePrior || duplicateCurrent)
+        {
+            string @namespace = priorForms.Count > 0
+                ? priorForms[0].Namespace
+                : currentForms.Count > 0 ? currentForms[0].Namespace : string.Empty;
+            throw AmbiguousFormMatch(fileKey, @namespace, formId);
+        }
+    }
+
+    private static HashSet<string> GetSelectedFormKeys(
+        IReadOnlyDictionary<string, IReadOnlyList<SnapshotForm>> selectedForms,
+        IReadOnlyList<AnalyzedForm> currentForms,
+        string fileKey)
+    {
+        HashSet<string> selectedKeys = new(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, IReadOnlyList<SnapshotForm>> entry in selectedForms)
+        {
+            foreach (SnapshotForm selected in entry.Value)
+            {
+                AnalyzedForm[] matches = [.. currentForms.Where(form =>
+                    string.Equals(form.Namespace, entry.Key, StringComparison.Ordinal)
+                    && string.Equals(form.Id, selected.Id, StringComparison.Ordinal)
+                    && string.Equals(form.Hash, selected.Hash, StringComparison.Ordinal))];
+                if (matches.Length != 1)
+                {
+                    throw AmbiguousFormMatch(fileKey, entry.Key, selected.Id);
+                }
+
+                selectedKeys.Add(matches[0].Key);
+            }
+        }
+
+        return selectedKeys;
+    }
+
+    private static bool IsOutcomeOutsideSelectedForms(
+        string siteId,
+        string @namespace,
+        string formId,
+        string fileKey,
+        Dictionary<string, string> currentSiteFormKeys,
+        Dictionary<(string Namespace, string Id), List<AnalyzedForm>> currentFormsById,
+        HashSet<string> selectedFormKeys,
+        IReadOnlyDictionary<string, string> incomingOutcomes)
+    {
+        if (currentSiteFormKeys.TryGetValue(siteId, out string? currentFormKey))
+        {
+            return !selectedFormKeys.Contains(currentFormKey);
+        }
+
+        if (!currentFormsById.TryGetValue((@namespace, formId), out List<AnalyzedForm>? current))
+        {
+            return true;
+        }
+
+        int selectedCount = current.Count(form => selectedFormKeys.Contains(form.Key));
+        if (selectedCount == 0)
+        {
+            return true;
+        }
+
+        if (selectedCount == current.Count || incomingOutcomes.ContainsKey(siteId))
+        {
+            return false;
+        }
+
+        throw AmbiguousFormMatch(fileKey, @namespace, formId);
+    }
+
+    private static InvalidOperationException AmbiguousFormMatch(string fileKey, string @namespace, string formId) =>
+        new($"Cannot safely reconcile scoped snapshot history for '{fileKey}': form '{@namespace}/{formId}' is ambiguous. Run an unscoped mutation update to rebuild its history.");
+
+    private sealed record FormIdentity(string Namespace, string Id, string Hash);
 
     private static List<(string Path, NamespaceSnapshot Data)> LoadAllSnapshots(string workspaceRoot)
     {

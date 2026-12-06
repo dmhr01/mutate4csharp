@@ -6,7 +6,7 @@ using Microsoft.Mutate4CSharp.Selection;
 /// <summary>
 /// Golden-string tests for <see cref="ScanReportFormatter"/> (spec §13.2), grounded in mutate4java's
 /// <c>Scan: N mutation sites in &lt;file&gt;</c> header. Sites render in source order, each prefixed
-/// <c>* </c> when its scope differs from the embedded manifest, with a trailing legend line whenever
+/// <c>* </c> when its scope differs from the snapshot, with a trailing legend line whenever
 /// any scope is marked. Paths are workspace-relative with forward slashes.
 /// </summary>
 public sealed class ScanReportFormatterTests
@@ -33,7 +33,7 @@ public sealed class ScanReportFormatterTests
             "Scan: 2 mutation sites in src/Demo/Sample.cs\n"
             + "* src/Demo/Sample.cs:5 replace + with -\n"
             + "  src/Demo/Sample.cs:9 replace == with !=\n"
-            + "* indicates a scope that differs from the embedded manifest.\n");
+            + "* indicates a scope that differs from the snapshot.\n");
     }
 
     /// <summary>

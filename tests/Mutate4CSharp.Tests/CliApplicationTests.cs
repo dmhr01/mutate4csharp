@@ -265,7 +265,7 @@ public sealed class CliApplicationTests : IDisposable
     /// <summary>Scan marks forms whose content differs from the snapshot without writing anything.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void MarksChangedScopesDuringScanWhenManifestDiffers()
+    public void MarksChangedScopesDuringScanWhenSnapshotDiffers()
     {
         string file = WriteSourceFile();
         WriteMatchingSnapshot(file);
@@ -281,10 +281,32 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(0);
         output.ToString().Should().Contain("* src/Demo/Sample.cs:5 replace false with true");
         output.ToString().Should().Contain("  src/Demo/Sample.cs:9 replace == with !=");
-        output.ToString().Should().Contain("* indicates a scope that differs from the embedded manifest.");
+        output.ToString().Should().Contain("* indicates a scope that differs from the snapshot.");
         coverageRunner.Invocations.Should().Be(0);
         File.ReadAllText(snapshotFile).Should().Be(beforeSnapshot);
         File.ReadAllText(file).Should().Be(ChangedSource);
+    }
+
+    /// <summary>A first scan marks every new form and writes neither snapshots nor source changes.</summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void MarksNewScopesDuringFirstScanWithoutWritingSnapshots()
+    {
+        string file = WriteSourceFile();
+        string sourceBefore = File.ReadAllText(file);
+        StubCoverageRunner coverageRunner = new(EmptyCoverage());
+        StringWriter output = new();
+
+        int exit = Application(output, new StringWriter(), new StubExecutor(), coverageRunner)
+            .Execute([Relative(file), "--scan"]);
+
+        exit.Should().Be(0);
+        output.ToString().Should().Contain("* src/Demo/Sample.cs:5 replace true with false");
+        output.ToString().Should().Contain("* src/Demo/Sample.cs:9 replace == with !=");
+        output.ToString().Should().Contain("* indicates a scope that differs from the snapshot.");
+        coverageRunner.Invocations.Should().Be(0);
+        Directory.Exists(SnapshotPaths.MutateDirectory(_tempDir)).Should().BeFalse();
+        File.ReadAllText(file).Should().Be(sourceBefore);
     }
 
     /// <summary>An invalid target argument prints usage to stdout, the error to stderr, and exits one.</summary>
