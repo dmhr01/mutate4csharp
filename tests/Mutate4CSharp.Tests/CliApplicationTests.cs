@@ -1,6 +1,7 @@
 namespace Microsoft.Mutate4CSharp.Tests;
 
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Microsoft.Mutate4CSharp.Analysis;
 using Microsoft.Mutate4CSharp.Cli;
@@ -66,6 +67,8 @@ public sealed class CliApplicationTests : IDisposable
 
     private const string CustomTestCommand = "custom-test-command --flag";
 
+    private static readonly TestRun PassedWorkerCheck = new(0, "unchanged worker ok", 5, false);
+
     private readonly string _tempDir;
 
     /// <summary>
@@ -100,7 +103,7 @@ public sealed class CliApplicationTests : IDisposable
     {
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5));
-        StubExecutor executor = new(new TestRun(1, "killed", 5, false));
+        StubExecutor executor = new(PassedWorkerCheck, new TestRun(1, "killed", 5, false));
         StringWriter progress = new();
 
         int exit = new CliApplication(
@@ -228,6 +231,7 @@ public sealed class CliApplicationTests : IDisposable
         StubCoverageRunner coverageRunner = new(true, Coverage(file, 5, 9));
         StubExecutor executor = new(
             new TestRun(0, "baseline ok", 10, false),
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
         StringWriter error = new();
@@ -237,7 +241,7 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(0);
         coverageRunner.Invocations.Should().Be(0);
-        executor.Invocations.Should().Be(3);
+        executor.Invocations.Should().Be(4);
         error.ToString().Should().Contain("Reusing existing coverage data");
         error.ToString().Should().Contain("coverage may be stale");
     }
@@ -332,7 +336,7 @@ public sealed class CliApplicationTests : IDisposable
     public void StopsWhenBaselineTestsFail()
     {
         string file = WriteSourceFile();
-        StubCoverageRunner coverageRunner = new(new TestRun(1, "failing baseline", 10, false), EmptyCoverage());
+        StubCoverageRunner coverageRunner = new(new TestRun(1, "failing baseline", 10, false), Coverage(file, 5));
         StubExecutor executor = new();
         StringWriter error = new();
 
@@ -346,22 +350,105 @@ public sealed class CliApplicationTests : IDisposable
         Directory.Exists(SnapshotPaths.MutateDirectory(_tempDir)).Should().BeFalse();
     }
 
+    /// <summary>A nonzero or timed-out unchanged worker exits two without running mutants or writing snapshots.</summary>
+    [Theory]
+    [InlineData(7, false, "exited with code 7")]
+    [InlineData(124, true, "timed out after 1000 ms")]
+    [Trait("type", "UnitTests")]
+    public void StopsWhenUnchangedWorkerTestsFail(int workerExitCode, bool timedOut, string diagnostic)
+    {
+        string file = WriteSourceFile();
+        string relativeFile = Relative(file);
+        WriteMatchingSnapshot(file);
+        string snapshotFile = SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample");
+        byte[] sourceBefore = File.ReadAllBytes(file);
+        byte[] snapshotBefore = File.ReadAllBytes(snapshotFile);
+        StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
+        StubExecutor executor = new(new TestRun(workerExitCode, "worker failure detail", 1000, timedOut))
+        {
+            BeforeRun = root => File.ReadAllBytes(Path.Combine(root, relativeFile)).Should().Equal(sourceBefore),
+        };
+        StringWriter output = new();
+        StringWriter error = new();
+        StringWriter progress = new();
+
+        int exit = new CliApplication(
+            _tempDir,
+            output,
+            error,
+            executor,
+            coverageRunner,
+            new CopiedWorkspaceManager(),
+            new PrintStreamProgressReporter(progress))
+            .Execute([relativeFile, "--mutate-all", "--max-workers", "2", "--verbose"]);
+
+        exit.Should().Be(2);
+        string workerRoot = executor.Directories.Should().ContainSingle().Which;
+        workerRoot.Should().NotBe(_tempDir);
+        Directory.Exists(Path.GetDirectoryName(workerRoot)).Should().BeFalse();
+        error.ToString().Should().Contain("Worker setup failed").And.Contain(workerRoot)
+            .And.Contain(diagnostic).And.Contain("worker failure detail");
+        progress.ToString().Should().Contain("Baseline finished: exit=0").And.NotContain("Running ");
+        output.ToString().Should().BeEmpty();
+        File.ReadAllBytes(file).Should().Equal(sourceBefore);
+        File.ReadAllBytes(snapshotFile).Should().Equal(snapshotBefore);
+    }
+
+    /// <summary>A worker command that cannot start exits two without reporting a mutation outcome.</summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void StopsWhenUnchangedWorkerTestCommandCannotStart()
+    {
+        string file = WriteSourceFile();
+        StubExecutor executor = new()
+        {
+            BeforeRun = _ => throw new Win32Exception("worker process unavailable"),
+        };
+        StringWriter output = new();
+        StringWriter error = new();
+
+        int exit = Application(output, error, executor, new StubCoverageRunner(Coverage(file, 5)))
+            .Execute([Relative(file)]);
+
+        exit.Should().Be(2);
+        string workerRoot = executor.Directories.Should().ContainSingle().Which;
+        Directory.Exists(Path.GetDirectoryName(workerRoot)).Should().BeFalse();
+        error.ToString().Should().Contain("Worker setup failed").And.Contain(workerRoot)
+            .And.Contain("could not be run").And.Contain("worker process unavailable");
+        output.ToString().Should().BeEmpty();
+        Directory.Exists(SnapshotPaths.MutateDirectory(_tempDir)).Should().BeFalse();
+    }
+
     /// <summary>A surviving mutant yields exit three, reports KILLED and SURVIVED, and writes the snapshot.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void ReturnsNonZeroWhenAnyMutationSurvives()
     {
         string file = WriteSourceFile();
-        StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
+        string relativeFile = Relative(file);
+        StubCoverageRunner coverageRunner = new(new TestRun(0, "baseline ok", 250, false), Coverage(file, 5, 9));
+        ConcurrentQueue<string> workerSources = new();
         StubExecutor executor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
-            new TestRun(0, "survived", 6, false));
+            new TestRun(0, "survived", 6, false))
+        {
+            BeforeRun = root => workerSources.Enqueue(File.ReadAllText(Path.Combine(root, relativeFile))),
+        };
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
-            .Execute([Relative(file)]);
+            .Execute([relativeFile, "--max-workers", "1"]);
 
         exit.Should().Be(3);
+        string testProject = Path.Combine("tests", "Demo.Tests", "Demo.Tests.csproj");
+        executor.TestProjects.Should().Equal(testProject, testProject, testProject);
+        executor.Directories.Distinct(StringComparer.Ordinal).Should().ContainSingle().Which.Should().NotBe(_tempDir);
+        executor.Timeouts.Should().Equal(2500L, 2500L, 2500L);
+        workerSources.Should().Equal(
+            OriginalSource,
+            ChangedSource,
+            OriginalSource.Replace("left == right", "left != right", StringComparison.Ordinal));
         output.ToString().Should().Contain("KILLED");
         output.ToString().Should().Contain("SURVIVED");
         File.ReadAllText(file).Should().Be(OriginalSource);
@@ -382,20 +469,21 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner firstCoverage = new(Coverage(file, 5, 9));
         StubExecutor firstExecutor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(0, "survived", 6, false));
         Application(new StringWriter(), new StringWriter(), firstExecutor, firstCoverage)
             .Execute([Relative(file)]).Should().Be(3);
 
         StubCoverageRunner secondCoverage = new(Coverage(file, 5, 9));
-        StubExecutor secondExecutor = new(new TestRun(1, "killed on retry", 5, false));
+        StubExecutor secondExecutor = new(PassedWorkerCheck, new TestRun(1, "killed on retry", 5, false));
         StringWriter secondOutput = new();
 
         int secondExit = Application(secondOutput, new StringWriter(), secondExecutor, secondCoverage)
             .Execute([Relative(file)]);
 
         secondExit.Should().Be(0);
-        secondExecutor.Invocations.Should().Be(1);
+        secondExecutor.Invocations.Should().Be(2);
         secondOutput.ToString().Should().Contain("Summary: 1 killed, 0 survived, 1 total.");
         NamespaceSnapshot snapshot = EdnSnapshotCodec.TryDeserialize(
             File.ReadAllText(SnapshotPaths.SnapshotFilePath(_tempDir, "Demo.Sample")))!;
@@ -410,6 +498,7 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
         StubExecutor executor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
 
@@ -446,7 +535,7 @@ public sealed class CliApplicationTests : IDisposable
     {
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5));
-        StubExecutor executor = new(new TestRun(1, "killed", 5, false));
+        StubExecutor executor = new(PassedWorkerCheck, new TestRun(1, "killed", 5, false));
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
@@ -454,8 +543,8 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(0);
         output.ToString().Should().Contain("Summary: 1 killed, 0 survived, 1 total.");
-        executor.Invocations.Should().Be(1);
-        executor.Timeouts.Should().ContainSingle().Which.Should().Be(1000L);
+        executor.Invocations.Should().Be(2);
+        executor.Timeouts.Should().Equal(1000L, 1000L);
     }
 
     /// <summary>
@@ -471,7 +560,7 @@ public sealed class CliApplicationTests : IDisposable
     {
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
-        StubExecutor executor = new(new TestRun(1, "killed", 5, false));
+        StubExecutor executor = new(PassedWorkerCheck, new TestRun(1, "killed", 5, false));
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
@@ -482,7 +571,7 @@ public sealed class CliApplicationTests : IDisposable
             .And.NotContain("src/Demo/Sample.cs:9")
             .And.Contain("Coverage: 0 uncovered sites skipped.")
             .And.Contain("Summary: 1 killed, 0 survived, 1 total.");
-        executor.Invocations.Should().Be(1);
+        executor.Invocations.Should().Be(2);
     }
 
     /// <summary>A timed-out mutant counts as killed and prints the timeout marker.</summary>
@@ -492,7 +581,7 @@ public sealed class CliApplicationTests : IDisposable
     {
         string file = WriteUnarySourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5));
-        StubExecutor executor = new(new TestRun(124, "timed out mutant", 1000, true));
+        StubExecutor executor = new(PassedWorkerCheck, new TestRun(124, "timed out mutant", 1000, true));
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
@@ -510,7 +599,7 @@ public sealed class CliApplicationTests : IDisposable
     {
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5));
-        StubExecutor executor = new(new TestRun(1, "killed", 5, false));
+        StubExecutor executor = new(PassedWorkerCheck, new TestRun(1, "killed", 5, false));
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, coverageRunner)
@@ -519,7 +608,7 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(0);
         output.ToString().Should().Contain("UNCOVERED src/Demo/Sample.cs:9 replace == with !=");
         output.ToString().Should().Contain("Coverage: 1 uncovered sites skipped.");
-        executor.Invocations.Should().Be(1);
+        executor.Invocations.Should().Be(2);
     }
 
     /// <summary><c>--max-workers</c> runs the covered mutants across the requested worker count.</summary>
@@ -530,6 +619,7 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
         StubExecutor executor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
         StringWriter output = new();
@@ -539,7 +629,7 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(0);
         output.ToString().Should().Contain("Summary: 2 killed, 0 survived, 2 total.");
-        executor.Invocations.Should().Be(2);
+        executor.Invocations.Should().Be(3);
         File.ReadAllText(file).Should().Be(OriginalSource);
     }
 
@@ -551,6 +641,7 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
         StubExecutor executor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 5, false));
         StringWriter output = new();
@@ -603,6 +694,7 @@ public sealed class CliApplicationTests : IDisposable
         File.WriteAllText(file, editedSource);
         StubCoverageRunner coverageRunner = new(Coverage(file, 9, 13));
         StubExecutor executor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
         StringWriter output = new();
@@ -630,6 +722,7 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(Coverage(file, 5, 9));
         StubExecutor executor = new(
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 5, false));
         WriteMatchingSnapshot(file);
@@ -640,7 +733,7 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(0);
         output.ToString().Should().NotContain("No mutations need testing.");
-        executor.Invocations.Should().Be(2);
+        executor.Invocations.Should().Be(3);
     }
 
     /// <summary>A custom test command runs verbatim and treats every site as covered.</summary>
@@ -651,17 +744,22 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubExecutor executor = new(
             new TestRun(0, "baseline ok", 10, false),
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
         StringWriter output = new();
 
         int exit = Application(output, new StringWriter(), executor, new StubCoverageRunner(EmptyCoverage()))
-            .Execute([Relative(file), "--test-command", CustomTestCommand]);
+            .Execute([Relative(file), "--test-command", CustomTestCommand, "--max-workers", "1"]);
 
         exit.Should().Be(0);
         output.ToString().Should().Contain("Summary: 2 killed, 0 survived, 2 total.");
-        executor.Invocations.Should().Be(3);
-        executor.Commands.Should().Equal(CustomTestCommand, CustomTestCommand, CustomTestCommand);
+        executor.Invocations.Should().Be(4);
+        executor.Commands.Should().Equal(CustomTestCommand, CustomTestCommand, CustomTestCommand, CustomTestCommand);
+        executor.TestProjects.Should().BeEmpty();
+        executor.Directories.Skip(1).Distinct(StringComparer.Ordinal)
+            .Should().ContainSingle().Which.Should().NotBe(_tempDir);
+        executor.Timeouts.Should().Equal(0L, 1000L, 1000L, 1000L);
     }
 
     /// <summary>
@@ -676,6 +774,7 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubExecutor executor = new(
             new TestRun(0, "baseline ok", 10, false),
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
 
@@ -701,6 +800,7 @@ public sealed class CliApplicationTests : IDisposable
         StubCoverageRunner coverageRunner = new(true, Coverage(file, 5, 9));
         StubExecutor executor = new(
             new TestRun(0, "baseline ok", 10, false),
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
 
@@ -728,6 +828,7 @@ public sealed class CliApplicationTests : IDisposable
         StubCoverageRunner coverageRunner = new(true, Coverage(file, 5, 9));
         StubExecutor executor = new(
             new TestRun(0, "baseline ok", 10, false),
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
 
@@ -802,6 +903,7 @@ public sealed class CliApplicationTests : IDisposable
         StubCoverageRunner coverageRunner = new(true, Coverage(file, 5, 9));
         StubExecutor executor = new(
             new TestRun(0, "baseline ok", 10, false),
+            PassedWorkerCheck,
             new TestRun(1, "killed", 5, false),
             new TestRun(1, "killed", 6, false));
         StringWriter output = new();
@@ -811,7 +913,7 @@ public sealed class CliApplicationTests : IDisposable
 
         exit.Should().Be(0);
         output.ToString().Should().Contain("Summary: 2 killed, 0 survived, 2 total.");
-        executor.Invocations.Should().Be(3);
+        executor.Invocations.Should().Be(4);
     }
 
     private static CoverageReport Coverage(string sourceFile, params int[] lines)
@@ -957,6 +1059,8 @@ public sealed class CliApplicationTests : IDisposable
 
         public int Invocations => _invocations.Value;
 
+        public Action<string>? BeforeRun { get; init; }
+
         public TestRun RunTests(string projectRoot, long timeoutMillis)
         {
             Interlocked.Increment(ref _invocations.Value);
@@ -972,6 +1076,7 @@ public sealed class CliApplicationTests : IDisposable
                 TestProjects.Enqueue(_testProject);
             }
 
+            BeforeRun?.Invoke(projectRoot);
             if (!_runs.TryDequeue(out TestRun? run))
             {
                 throw new InvalidOperationException("StubExecutor exhausted its queued runs.");
@@ -983,13 +1088,19 @@ public sealed class CliApplicationTests : IDisposable
         public ITestCommandExecutor WithCommand(string command)
         {
             return new StubExecutor(
-                _runs, Timeouts, Commands, Directories, TestProjects, _invocations, command, _testProject);
+                _runs, Timeouts, Commands, Directories, TestProjects, _invocations, command, _testProject)
+            {
+                BeforeRun = BeforeRun,
+            };
         }
 
         public ITestCommandExecutor WithTestProject(string testProjectPath)
         {
             return new StubExecutor(
-                _runs, Timeouts, Commands, Directories, TestProjects, _invocations, _command, testProjectPath);
+                _runs, Timeouts, Commands, Directories, TestProjects, _invocations, _command, testProjectPath)
+            {
+                BeforeRun = BeforeRun,
+            };
         }
     }
 

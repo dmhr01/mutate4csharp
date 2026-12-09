@@ -98,7 +98,8 @@ public sealed class CliExecution
     /// <param name="parsed">The parsed CLI arguments.</param>
     /// <returns>
     /// <c>0</c> on success (or scan / update-manifest / all-killed / all-uncovered); <c>2</c> for a
-    /// DD2 fail-fast (no owning project, no test project, failed baseline, or zero executed tests);
+    /// DD2 fail-fast (no owning project, no test project, failed baseline, or zero executed tests) or
+    /// unchanged worker setup failure;
     /// <c>3</c> when at least one mutant survived.
     /// </returns>
     public int Execute(CliArguments parsed)
@@ -142,8 +143,17 @@ public sealed class CliExecution
             return 2;
         }
 
-        MutantResultSummary summary = _mutationRunPlanner.Run(
-            parsed, context, _workspaceRoot, baseline, coverageRun.Report);
+        MutantResultSummary summary;
+        try
+        {
+            summary = _mutationRunPlanner.Run(parsed, context, _workspaceRoot, baseline, coverageRun.Report);
+        }
+        catch (WorkerSetupException ex)
+        {
+            _err.Write(ex.Message);
+            return 2;
+        }
+
         return _outcomeWriter.Write(summary, context.Analysis, parsed);
     }
 

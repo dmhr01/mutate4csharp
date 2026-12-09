@@ -116,12 +116,12 @@ dotnet run --project src/Mutate4CSharp -c Debug -- --help
   minimum of `1`.
 
 - `--timeout-factor N`
-  Sets the timeout multiplier for each mutant test run, relative to the baseline duration. The
-  default is `10`.
+  Sets the timeout multiplier for each mutant test run and the unchanged-worker check, relative
+  to the baseline duration. The default is `10`, with a minimum timeout of one second.
 
 - `--test-command CMD`
-  Overrides the baseline and mutant test command. When this is set, `mutate4csharp` falls back to
-  treating all discovered sites as covered.
+  Overrides the baseline, unchanged-worker, and mutant test command. When this is set,
+  `mutate4csharp` falls back to treating all discovered sites as covered.
 
 - `--verbose`
   Prints live mutation progress, including worker start and finish lines.
@@ -164,18 +164,24 @@ If every discovered site is uncovered, no mutants are executed (and the snapshot
 
 ## Parallel Workers
 
-When `--max-workers` is greater than `1`, `mutate4csharp` creates isolated worker copies of the owning
-project under:
+After a passing baseline, when there are selected covered sites, `mutate4csharp` creates isolated
+worker copies of the workspace under:
 
 ```text
 %TEMP%/mutate4csharp/run-<uuid>/worker-N/
 ```
 
+Before mutating any source, the tool tests one of these copies unchanged, using the same command,
+worker-root working directory, and timeout as a mutant. If the command cannot start, fails, or
+times out, the tool reports a worker setup failure on stderr, discards the worker copies, and
+exits `2` without classifying mutants or updating snapshots. Once the check passes, a timeout
+during a mutant run still counts as a kill.
+
 Each worker:
 
 - owns its own copied workspace tree
 - mutates only files inside that private copy
-- runs `dotnet test` inside its own workspace
+- runs the configured test command inside its own workspace
 - restores the mutated file before taking the next job
 
 This avoids collisions in source files, MSBuild `bin/`/`obj/` output, test-result artifacts, and
@@ -206,7 +212,8 @@ Each snapshot contains `:version 1`, `:tested-at`, `:source`, `:namespace`, `:ou
   `:uncovered` / `:sites`.
 - **When snapshots are written**: snapshots are written after runs that classify or execute mutants,
   including clean runs (exit `0`) and runs with survivors (exit `3`). Nothing is written on `--scan`,
-  usage errors (exit `1`), or baseline / project-resolution failures (exit `2`).
+  usage errors (exit `1`), or baseline, project-resolution, or unchanged-worker setup failures
+  (exit `2`). Existing snapshots remain unchanged on these failures.
 - **Merge & cleanup**: writing a snapshot replaces only the analyzed file's forms and outcomes,
   preserving entries from other files in shared namespaces (such as partial types). Runs with
   `--lines` preserve forms and outcomes outside the selected lines. Empty snapshots are removed.
@@ -335,7 +342,8 @@ Exit codes:
 
 - `0`: all executed mutants were killed, or there were no covered/selected sites to run (also `--scan`, `--update-manifest`, `--help`)
 - `1`: command-line usage error
-- `2`: baseline tests failed, no owning/test project resolved, or baseline executed zero unit tests
+- `2`: baseline tests failed, no owning/test project resolved, baseline executed zero unit tests, or
+  the unchanged-worker check failed
 - `3`: at least one mutant survived (snapshots are still written)
 
 ## Build

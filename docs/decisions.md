@@ -92,9 +92,9 @@ mutation tool, not a complexity/CRAP analyzer). The following five are approved:
    Surfaced by the S8 dogfood; **enriching references (project/NuGet) is explicitly rejected** as *less*
    faithful than Java's empty application classpath. No report-string or exit-code change.
 
-Exit code `2` is therefore **broadened** to "baseline failed **OR** no unit-test project **OR** zero
-unit tests executed" — three sub-reasons documented under one code, keeping the `0/1/2/3` contract.
-All stdout report strings are unchanged; DD2 adds **stderr** lines only.
+Exit code `2` includes a failed baseline, no owning or unit-test project, or zero unit tests executed.
+An unchanged worker setup failure also exits `2` (see below), keeping the `0/1/2/3` contract.
+Stdout report strings are unchanged; fail-fast diagnostics go to **stderr**.
 
 **Fidelity principle — stdout verbatim, stderr adapted.** Only **stdout report strings** carry the
 byte-for-byte verbatim guarantee (asserted by the formatter/report tests). **stderr diagnostics** are
@@ -213,13 +213,21 @@ node's source text; `startLine`/`endLine` from Roslyn line mapping. `addScope` d
 - **Declined:** `System.CommandLine` (the exact error strings + conflict rules are asserted verbatim
   by `CliArgumentsParserTest`); Stryker.NET as the engine.
 
-## Timeouts, workers, exit codes (faithful)
+## Timeouts, workers, exit codes
 
 - Mutant timeout = `max(1000ms, max(1, baselineDuration) * timeoutFactor)`; default factor `10`; a
-  timeout → **KILLED (timeout)**, sentinel exit `124`.
+  timeout during a mutant run → **KILLED (timeout)**, sentinel exit `124`.
+- **Unchanged worker check** (`adopt-ub-style-dotnet-quality`, task 3.1): After the baseline passes
+  and selection has at least one covered site, test one existing private copy before starting the
+  pool or mutating source. Use the same configured executor, worker-root working directory, and
+  finite timeout as for mutants. A nonzero exit, timeout, or launch failure is a setup failure:
+  diagnose it on stderr, dispose of the copies, and exit `2` with no mutant outcomes or snapshot
+  changes. Scan, manifest update, failed baselines, and runs with no selected covered sites skip the
+  check. A passing check does not change how later mutant results are classified.
 - Default max-workers = `max(1, ProcessorCount/2)`; `--max-workers` caps it.
 - Exit codes: `0` success / all killed / all-uncovered / scan / manifest-update; `1` usage error; `2`
-  baseline failed **or** no unit-test project **or** zero unit tests executed; `3` ≥1 survivor.
+  baseline failed **or** no owning/unit-test project **or** zero unit tests executed **or** unchanged
+  worker setup failed; `3` ≥1 survivor.
 
 ## Environment / CI
 
@@ -295,4 +303,5 @@ keeping CLI flags, stdout report formatting, and exit codes compatible:
    any snapshots or source changes. `--update-manifest` refreshes form hashes in `.metrics/mutate/*.edn`
    without running tests, carrying forward outcomes only for unchanged-hash forms. Snapshots are
    written on both exit `0` (clean/all-uncovered) and exit `3` (survivors present), and never written
-   on `--scan`, usage errors (exit `1`), or failed baselines / DD2 failures (exit `2`).
+   on `--scan`, usage errors (exit `1`), or failed baselines, DD2 failures, or unchanged-worker setup
+   failures (exit `2`).

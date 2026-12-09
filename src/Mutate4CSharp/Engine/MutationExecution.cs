@@ -1,5 +1,7 @@
 namespace Microsoft.Mutate4CSharp.Engine;
 
+using System.ComponentModel;
+using System.Globalization;
 using Microsoft.Mutate4CSharp.Exec;
 using Microsoft.Mutate4CSharp.Model;
 using Microsoft.Mutate4CSharp.Report;
@@ -28,8 +30,7 @@ public sealed class MutationExecution
     }
 
     /// <summary>
-    /// Runs every covered site as an isolated mutant across a parallel worker pool and returns the
-    /// aggregated per-mutant results.
+    /// Checks one unchanged worker, then runs every covered site across the parallel worker pool.
     /// </summary>
     /// <param name="repoRoot">The repo/workspace root the worker copies are made from.</param>
     /// <param name="sites">The covered mutation sites to run.</param>
@@ -38,6 +39,7 @@ public sealed class MutationExecution
     /// <param name="progressReporter">The progress reporter for live run callbacks.</param>
     /// <param name="testExecutor">The executor each worker uses to test its mutant.</param>
     /// <returns>The per-mutant results.</returns>
+    /// <exception cref="WorkerSetupException">The unchanged worker test run did not pass.</exception>
     public IReadOnlyList<MutationResult> Run(
         string repoRoot,
         IReadOnlyList<MutationSite> sites,
@@ -60,6 +62,11 @@ public sealed class MutationExecution
 
         int workerCount = Math.Max(1, Math.Min(jobs.Count, maxWorkers));
         using WorkerWorkspaces workspaces = _workspaceManager.CreateWorkerWorkspaces(repoRoot, workerCount);
+        if (jobs.Count > 0)
+        {
+            CheckUnchangedWorker(workspaces.WorkerRoots[0], timeoutMillis, testExecutor);
+        }
+
         using ParallelWorkerPool pool = new(workspaces.WorkerRoots, testExecutor, progressReporter);
         return pool.RunAll(jobs);
     }
@@ -74,5 +81,27 @@ public sealed class MutationExecution
     {
         long baseline = Math.Max(1L, baselineDurationMillis);
         return Math.Max(1_000L, baseline * timeoutFactor);
+    }
+
+    private void CheckUnchangedWorker(string workerRoot, long timeoutMillis, ITestCommandExecutor testExecutor)
+    {
+        string context = $"Worker setup failed in '{workerRoot}': unchanged worker test command";
+        TestRun run;
+        try
+        {
+            run = testExecutor.RunTests(workerRoot, timeoutMillis);
+        }
+        catch (Win32Exception ex)
+        {
+            throw new WorkerSetupException($"{context} could not be run: {ex.Message}\n", ex);
+        }
+
+        if (!run.Passed())
+        {
+            string reason = run.TimedOut
+                ? string.Create(CultureInfo.InvariantCulture, $"timed out after {timeoutMillis} ms")
+                : string.Create(CultureInfo.InvariantCulture, $"exited with code {run.ExitCode}");
+            throw new WorkerSetupException($"{context} {reason}.\n{run.Output}");
+        }
     }
 }
