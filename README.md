@@ -98,8 +98,7 @@ dotnet run --project src/Mutate4CSharp -c Debug -- --help
   whose hash is unchanged.
 
 - `--reuse-coverage`
-  Reuses the existing Cobertura XML coverage report instead of refreshing coverage before mutation
-  starts.
+  Runs the baseline tests without collecting coverage and reuses an existing Cobertura report.
 
 - `--since-last-run`
   Explicitly applies snapshot-based differential selection (skips unchanged `:killed` sites; reruns
@@ -143,12 +142,25 @@ dotnet run --project src/Mutate4CSharp -c Debug -- --help
 ## Coverage Filtering
 
 `mutate4csharp` generates Coverlet (Cobertura) coverage during the baseline run and uses line coverage
-to skip uncovered mutation sites.
+to skip uncovered mutation sites. Each fresh baseline writes to a new directory:
 
-When `--reuse-coverage` is used, the tool skips the coverage refresh and reuses the existing
-`coverage.cobertura.xml` report if it exists. The run prints a warning because covered/uncovered
-classification may be stale. If the report does not exist, the run continues without coverage
-filtering.
+```text
+<workspace>/.metrics/mutate-coverage/<project-key>/<run-id>/
+```
+
+The project key hashes the workspace-relative test project path, ignoring case on Windows. The
+tool reads only that run's newest `coverage.cobertura.xml` and TRX log. Run directories are retained
+for inspection and reuse, not copied into workers. Existing coverage and `TestResults` are left
+untouched. A symlink or junction on the tool-owned coverage path is rejected with exit `2`.
+
+With `--reuse-coverage`, the baseline still runs without collecting coverage. The tool reads the
+newest `coverage.cobertura.xml` in the selected test project's tool-owned history, falling back to
+the newest legacy report in that test project's `TestResults` directory only if no tool-owned
+report exists. Reuse never rewrites or deletes the selected report and warns that it may be stale.
+
+If no coverage report is available after a passing baseline, the tool reports incomplete coverage
+and treats mutation sites as uncovered rather than executing them. That alone does not change the
+all-uncovered exit `0`; a fresh baseline with no recorded executed tests still exits `2`.
 
 When `--test-command` is used, the tool does not attempt to wrap that custom command in Coverlet. In
 that mode, mutation sites are treated as covered.
@@ -271,7 +283,7 @@ Scan: 2 mutation sites in src/Demo/Flag.cs
 - The **test project** is `<Project>.Tests.csproj` or `<Project>.UnitTests.csproj` whose project
   references (transitively) include `<Project>.csproj`. Only that project's tests are run.
 - If no such test project (or no owning `.csproj`) is found, `mutate4csharp` **fails fast with exit
-  `2`** — it never silently reports success with no coverage.
+  `2`** before running the baseline.
 - Only **unit tests** run: a test counts as a unit test if its `[Trait("type", …)]` is `UnitTests`,
   `Unit`, or absent; tests marked `[Trait("type", "IntegrationTests")]` are excluded.
 
@@ -342,8 +354,8 @@ Exit codes:
 
 - `0`: all executed mutants were killed, or there were no covered/selected sites to run (also `--scan`, `--update-manifest`, `--help`)
 - `1`: command-line usage error
-- `2`: baseline tests failed, no owning/test project resolved, baseline executed zero unit tests, or
-  the unchanged-worker check failed
+- `2`: baseline tests failed, no owning/test project resolved, baseline executed zero unit tests,
+  the coverage output path is unsafe, or the unchanged-worker check failed
 - `3`: at least one mutant survived (snapshots are still written)
 
 ## Build

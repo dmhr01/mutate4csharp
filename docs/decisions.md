@@ -93,18 +93,15 @@ mutation tool, not a complexity/CRAP analyzer). The following five are approved:
    faithful than Java's empty application classpath. No report-string or exit-code change.
 
 Exit code `2` includes a failed baseline, no owning or unit-test project, or zero unit tests executed.
-An unchanged worker setup failure also exits `2` (see below), keeping the `0/1/2/3` contract.
+An unsafe coverage output path or unchanged worker setup failure also exits `2` (see below),
+keeping the `0/1/2/3` contract.
 Stdout report strings are unchanged; fail-fast diagnostics go to **stderr**.
 
 **Fidelity principle — stdout verbatim, stderr adapted.** Only **stdout report strings** carry the
 byte-for-byte verbatim guarantee (asserted by the formatter/report tests). **stderr diagnostics** are
-**adapted to the C# ecosystem** where the Java text names a Java-only artifact: e.g. the coverage-reuse
-messages (`"Reusing existing coverage data."` / `"Coverage reuse requested, but no existing coverage
-report was found. Continuing without coverage filtering."`) **drop mutate4java's JaCoCo path**
-(`target/site/jacoco/jacoco.xml`) — the coverlet equivalent lives at a non-deterministic
-`TestResults/<guid>/coverage.cobertura.xml` not knowable at message time. Substance (reuse vs.
-not-found→continuing) is preserved. Same principle already governs the DD2 stderr lines and the usage
-text.
+**adapted to the C# ecosystem**: coverage messages do not name mutate4java's JaCoCo path, and a
+passing baseline with no report (fresh or reuse) diagnoses incomplete coverage and treats sites as
+uncovered, not as unfiltered. The all-uncovered exit `0` and the DD2 zero-tests check are unchanged.
 
 ## Supported mutation set (faithful — spec §6.1)
 
@@ -157,9 +154,14 @@ node's source text; `startLine`/`endLine` from Roslyn line mapping. `addScope` d
   Unit = `type` ∈ {`UnitTests`, `Unit`} or no `type` trait; `IntegrationTests` excluded (VSTest treats
   an absent property as `!=` any value); `Category!=no-mutate` is the faithful port of
   `-DexcludeTags=no-mutate`. `--test-command` overrides entirely (then coverage = allCovered).
-- **Baseline + coverage** come from one `dotnet test --collect` call; the runner reads the newest
-  `coverage.cobertura.xml` under the results dir. `--reuse-coverage` reuses it; missing → continue
-  without filtering (spec §9). The coverage run passes **`-p:DeterministicSourcePaths=false`** so
+- **Baseline + coverage** come from one `dotnet test --collect` call with a new results directory at
+  `.metrics/mutate-coverage/<project-key>/<run-id>/`. The key hashes the workspace-relative test
+  project path after case normalization on Windows. The runner checks each component below the
+  workspace for links before use, retains every run, and reads the newest `coverage.cobertura.xml`
+  and TRX only from that run. Legacy `TestResults` is never cleared. `--reuse-coverage` runs the
+  ordinary baseline without collecting, then reads the newest report in the selected project's
+  history, with read-only fallback to its legacy `TestResults` when no tool-owned report exists.
+  The coverage run passes **`-p:DeterministicSourcePaths=false`** so
   coverlet's Cobertura `<source>` stays a real on-disk path (the A4 key reconciles; defeats the
   deterministic-build `/_/…` remap); the executed-test count for the DD2b zero-tests gate comes from
   the baseline `.trx` (`CoverageRun.ExecutedTestCount`, a DD2b model extension).
@@ -174,7 +176,7 @@ node's source text; `startLine`/`endLine` from Roslyn line mapping. `addScope` d
   an absolute path and compare case-insensitively to the target site's absolute path; covered iff the
   `<line … hits=H>` has `H>0`. (Replaces JaCoCo package-path keying / `SourcePathNormalizer`.)
 - **Worker isolation:** copy the **repo root** (workspace root) excluding `bin/ obj/ .git/ .vs/
-  TestResults/` and the worker base; the worker base lives under
+  TestResults/`, the workspace's `.metrics/mutate-coverage/`, and the worker base; the worker base lives under
   `%TEMP%/mutate4csharp/run-<guid>/worker-N`; the mutated file lives at the copy-root-relative path;
   `dotnet test` runs with cwd = worker root, targeting the copy-relative test project. (A
   ProjectReference-closure copy is a deferred optimization — see the feature file.)

@@ -127,6 +127,6 @@ public sealed class BaselineRunner
 
         _err.Write(
             "Coverage reuse requested, but no existing coverage report was found. "
-            + "Continuing without coverage filtering.\n");
+            + "Mutation sites are treated as uncovered.\n");
     }
 }

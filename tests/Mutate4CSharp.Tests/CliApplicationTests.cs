@@ -246,7 +246,7 @@ public sealed class CliApplicationTests : IDisposable
         error.ToString().Should().Contain("coverage may be stale");
     }
 
-    /// <summary>A reuse request with no existing report warns and continues without filtering.</summary>
+    /// <summary>A reuse request with no report warns and treats the sites as uncovered.</summary>
     [Fact]
     [Trait("type", "UnitTests")]
     public void WarnsWhenCoverageReuseIsRequestedButNoCoverageExists()
@@ -254,16 +254,18 @@ public sealed class CliApplicationTests : IDisposable
         string file = WriteSourceFile();
         StubCoverageRunner coverageRunner = new(false, EmptyCoverage());
         StubExecutor executor = new(new TestRun(0, "baseline ok", 10, false));
+        StringWriter output = new();
         StringWriter error = new();
 
-        int exit = Application(new StringWriter(), error, executor, coverageRunner)
+        int exit = Application(output, error, executor, coverageRunner)
             .Execute([Relative(file), "--reuse-coverage"]);
 
         exit.Should().Be(0);
         coverageRunner.Invocations.Should().Be(0);
         executor.Invocations.Should().Be(1);
-        error.ToString().Should().Contain("Coverage reuse requested, but");
-        error.ToString().Should().Contain("Continuing without coverage filtering.");
+        error.ToString().Should().Contain("Coverage reuse requested, but no existing coverage report was found.")
+            .And.Contain("Mutation sites are treated as uncovered.");
+        output.ToString().Should().Contain("Coverage: 2 uncovered sites skipped.");
     }
 
     /// <summary>Scan marks forms whose content differs from the snapshot without writing anything.</summary>
@@ -526,6 +528,52 @@ public sealed class CliApplicationTests : IDisposable
         exit.Should().Be(0);
         output.ToString().Should().Contain("Coverage: 2 uncovered sites skipped.");
         executor.Invocations.Should().Be(0);
+    }
+
+    /// <summary>A passing fresh baseline with no report diagnoses incomplete coverage, not a baseline failure.</summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void WarnsWhenPassingFreshBaselineProducesNoCoverage()
+    {
+        string file = WriteSourceFile();
+        StubCoverageRunner coverageRunner = new(EmptyCoverage()) { ReportAvailable = false };
+        StubExecutor executor = new();
+        StringWriter output = new();
+        StringWriter error = new();
+
+        int exit = Application(output, error, executor, coverageRunner).Execute([Relative(file)]);
+
+        exit.Should().Be(0);
+        executor.Invocations.Should().Be(0);
+        error.ToString().Should().Contain("Baseline passed, but no Cobertura coverage report was found.")
+            .And.Contain("Mutation sites are treated as uncovered.");
+        output.ToString().Should().Contain("Coverage: 2 uncovered sites skipped.");
+    }
+
+    /// <summary>A dangling link cannot redirect the fresh coverage output or let the baseline run.</summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void RejectsDanglingCoverageOutputAncestorWithoutWritingThroughIt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Windows symlink creation can require privileges not available on test hosts.
+        }
+
+        string file = WriteSourceFile();
+        string metricsDirectory = Path.Combine(_tempDir, ".metrics");
+        string linkedTarget = Path.Combine(_tempDir, "missing");
+        Directory.CreateSymbolicLink(metricsDirectory, linkedTarget);
+        StringWriter error = new();
+        CoverageRunner coverageRunner = new(_tempDir, new UnexpectedCoverageCommandExecutor());
+
+        int exit = Application(new StringWriter(), error, new StubExecutor(), coverageRunner)
+            .Execute([Relative(file)]);
+
+        exit.Should().Be(2);
+        error.ToString().Should().Contain("Unsafe coverage output path").And.Contain(metricsDirectory);
+        Directory.Exists(linkedTarget).Should().BeFalse();
+        File.ReadAllText(file).Should().Be(OriginalSource);
     }
 
     /// <summary><c>--lines</c> restricts the run to the requested lines with the floor timeout.</summary>
@@ -934,7 +982,7 @@ public sealed class CliApplicationTests : IDisposable
     }
 
     private CliApplication Application(
-        TextWriter output, TextWriter error, StubExecutor executor, StubCoverageRunner coverageRunner)
+        TextWriter output, TextWriter error, StubExecutor executor, ICoverageRunner coverageRunner)
     {
         return new CliApplication(
             _tempDir,
@@ -992,6 +1040,14 @@ public sealed class CliApplicationTests : IDisposable
         ];
         new SnapshotBuilder(new SnapshotStore()).WriteRunSnapshot(
             _tempDir, file, analysis, CliArgumentsParser.Parse([Relative(file)]), results);
+    }
+
+    private sealed class UnexpectedCoverageCommandExecutor : ICommandExecutor
+    {
+        public CommandResult Run(IReadOnlyList<string> command, string workingDirectory)
+        {
+            throw new InvalidOperationException("The coverage command must not run for an unsafe output path.");
+        }
     }
 
     /// <summary>
@@ -1150,10 +1206,12 @@ public sealed class CliApplicationTests : IDisposable
 
         public int Invocations { get; private set; }
 
+        public bool ReportAvailable { get; init; } = true;
+
         public CoverageRun GenerateCoverage(ModuleResolution module)
         {
             Invocations++;
-            return new CoverageRun(_baseline, _report, false, true, _executedTestCount);
+            return new CoverageRun(_baseline, _report, false, ReportAvailable, _executedTestCount);
         }
 
         public CoverageRun GenerateCoverage(ModuleResolution module, bool reuseCoverage)

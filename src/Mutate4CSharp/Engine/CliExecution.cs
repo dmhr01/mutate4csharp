@@ -99,7 +99,7 @@ public sealed class CliExecution
     /// <returns>
     /// <c>0</c> on success (or scan / update-manifest / all-killed / all-uncovered); <c>2</c> for a
     /// DD2 fail-fast (no owning project, no test project, failed baseline, or zero executed tests) or
-    /// unchanged worker setup failure;
+    /// unsafe coverage output or unchanged worker setup failure;
     /// <c>3</c> when at least one mutant survived.
     /// </returns>
     public int Execute(CliArguments parsed)
@@ -127,20 +127,39 @@ public sealed class CliExecution
             return moduleFailure;
         }
 
-        CoverageRun coverageRun = _baselineRunner.Run(
-            parsed, context.Executor, context.Module, context.ProgressReporter);
+        CoverageRun coverageRun;
+        try
+        {
+            coverageRun = _baselineRunner.Run(parsed, context.Executor, context.Module, context.ProgressReporter);
+        }
+        catch (CoverageOutputPathException ex)
+        {
+            _err.Write(ex.Message + "\n");
+            return 2;
+        }
+
         TestRun baseline = coverageRun.Baseline!;
         if (!baseline.Passed())
         {
             return _baselineRunner.Fail(baseline);
         }
 
-        if (RequiresFreshTests(parsed) && coverageRun.ExecutedTestCount == 0)
+        if (RequiresFreshTests(parsed))
         {
-            _err.Write(
-                "Baseline executed no unit tests. mutate4csharp requires the test project to run at "
-                + "least one unit test.\n");
-            return 2;
+            if (coverageRun.ExecutedTestCount == 0)
+            {
+                _err.Write(
+                    "Baseline executed no unit tests. mutate4csharp requires the test project to run at "
+                    + "least one unit test.\n");
+                return 2;
+            }
+
+            if (!coverageRun.ReportAvailable)
+            {
+                _err.Write(
+                    "Baseline passed, but no Cobertura coverage report was found. "
+                    + "Mutation sites are treated as uncovered.\n");
+            }
         }
 
         MutantResultSummary summary;

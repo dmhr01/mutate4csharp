@@ -74,13 +74,25 @@ public sealed class CoverageRunnerIntegrationTests : IDisposable
             .Create();
         ModuleResolution module = ModuleResolution.Resolved(
             _project.ProjectName, _project.ProjectFile, _project.TestProjectFile);
+        string legacyResults = Path.Combine(_project.TestProjectDirectory, "TestResults");
+        Directory.CreateDirectory(legacyResults);
+        string legacyReport = Path.Combine(legacyResults, "coverage.cobertura.xml");
+        string legacyTrx = Path.Combine(legacyResults, "baseline.trx");
+        byte[] sentinel = [0x12, 0x34, 0x56];
+        File.WriteAllBytes(legacyReport, sentinel);
+        File.WriteAllBytes(legacyTrx, sentinel);
 
-        CoverageRun run = RunCoverage(module);
+        CoverageRun run = RunCoverage(_project.Root, module);
 
         run.Baseline.Should().NotBeNull();
         run.Baseline!.ExitCode.Should().Be(0, "the sample baseline must pass; dotnet output was:\n{0}", run.Baseline.Output);
         run.ReportAvailable.Should().BeTrue("a real coverlet run must produce a coverage.cobertura.xml");
         run.ExecutedTestCount.Should().BePositive("the sample's single [Fact] must be executed (DD2(b))");
+        File.ReadAllBytes(legacyReport).Should().Equal(sentinel);
+        File.ReadAllBytes(legacyTrx).Should().Equal(sentinel);
+        string coverageRoot = Path.Combine(_project.Root, ".metrics", "mutate-coverage");
+        Directory.EnumerateFiles(coverageRoot, "coverage.cobertura.xml", SearchOption.AllDirectories).Should().NotBeEmpty();
+        Directory.EnumerateFiles(coverageRoot, "*.trx", SearchOption.AllDirectories).Should().NotBeEmpty();
 
         string key = CoberturaLineCoverageParser.NormalizeSourcePath(_project.ProductionFile("Calculator.cs"));
         run.Report.Covers(key, LineOf(calculatorSource, HitMarker))
@@ -89,11 +101,11 @@ public sealed class CoverageRunnerIntegrationTests : IDisposable
             .Should().BeFalse("the never-executed line must read uncovered");
     }
 
-    private static CoverageRun RunCoverage(ModuleResolution module)
+    private static CoverageRun RunCoverage(string workspaceRoot, ModuleResolution module)
     {
         try
         {
-            return new CoverageRunner(new ProcessCommandExecutor()).GenerateCoverage(module);
+            return new CoverageRunner(workspaceRoot, new ProcessCommandExecutor()).GenerateCoverage(module);
         }
         catch (Win32Exception ex)
         {

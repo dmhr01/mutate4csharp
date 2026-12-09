@@ -1,11 +1,14 @@
 namespace Microsoft.Mutate4CSharp.Exec;
 
+using Microsoft.Mutate4CSharp.Coverage;
+
 /// <summary>
 /// Faithful port of mutate4java's package-private <c>ModuleTreeCopier</c>: the recursive, filtered
 /// copy of a project tree into a fresh worker root. mutate4java walks the module root and skips the
 /// single <c>target/</c> subtree (build output); the C# port walks the <em>copy root</em> and skips
 /// the C# build/VCS/test output that must never be mirrored into a worker —
-/// <c>bin/ obj/ .git/ .vs/ TestResults/</c> — plus the <em>worker base</em> itself (the temp directory
+/// <c>bin/ obj/ .git/ .vs/ TestResults/</c> and the workspace's <c>.metrics/mutate-coverage/</c> —
+/// plus the <em>worker base</em> itself (the temp directory
 /// the run roots live under), the direct analog of mutate4java skipping its own worker base, which it
 /// nested under the excluded <c>target/</c>. Excluded directory names are matched case-insensitively on
 /// Windows and ordinally elsewhere, mirroring the T8 coverage-key path comparison.
@@ -50,10 +53,11 @@ public sealed class ModuleTreeCopier
         string destinationRoot = Path.GetFullPath(workerRoot);
         string excludedRoot = Path.GetFullPath(excludedBase);
 
-        CopyTree(sourceRoot, destinationRoot, sourceRoot, excludedRoot);
+        CopyTree(sourceRoot, destinationRoot, sourceRoot, excludedRoot, CoverageResults.OutputRoot(sourceRoot));
     }
 
-    private static void CopyTree(string sourceRoot, string workerRoot, string currentDirectory, string excludedRoot)
+    private static void CopyTree(
+        string sourceRoot, string workerRoot, string currentDirectory, string excludedRoot, string coverageRoot)
     {
         string relative = Path.GetRelativePath(sourceRoot, currentDirectory);
         string destinationDirectory =
@@ -67,18 +71,20 @@ public sealed class ModuleTreeCopier
 
         foreach (string subdirectory in Directory.EnumerateDirectories(currentDirectory))
         {
-            if (IsExcluded(subdirectory, excludedRoot))
+            if (IsExcluded(subdirectory, excludedRoot, coverageRoot))
             {
                 continue;
             }
 
-            CopyTree(sourceRoot, workerRoot, subdirectory, excludedRoot);
+            CopyTree(sourceRoot, workerRoot, subdirectory, excludedRoot, coverageRoot);
         }
     }
 
-    private static bool IsExcluded(string directory, string excludedRoot)
+    private static bool IsExcluded(string directory, string excludedRoot, string coverageRoot)
     {
-        return ExcludedDirectoryNames.Contains(Path.GetFileName(directory)) || IsWithin(directory, excludedRoot);
+        return ExcludedDirectoryNames.Contains(Path.GetFileName(directory))
+            || string.Equals(directory, coverageRoot, PathComparison)
+            || IsWithin(directory, excludedRoot);
     }
 
     private static bool IsWithin(string path, string ancestor)

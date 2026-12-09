@@ -51,6 +51,9 @@ public sealed class CopiedWorkspaceManagerTests : IDisposable
         string copyRoot = Path.Combine(_tempDir, "demo-module");
         string siteFile = CreateSourceModule(copyRoot);
         CreateExcludedOutput(copyRoot);
+        WriteNested(copyRoot, ".metrics", "mutate-coverage", "project", "run", "coverage.cobertura.xml");
+        WriteNested(copyRoot, ".metrics", "mutate", "Sample.edn");
+        WriteNested(copyRoot, "src", "Demo", ".metrics", "mutate-coverage", "input.txt");
 
         using WorkerWorkspaces workspaces = new CopiedWorkspaceManager().CreateWorkerWorkspaces(copyRoot, 2);
 
@@ -68,6 +71,10 @@ public sealed class CopiedWorkspaceManagerTests : IDisposable
             Directory.Exists(Path.Combine(workerRoot, excluded))
                 .Should().BeFalse("{0} must not be copied into a worker", excluded);
         }
+
+        Directory.Exists(Path.Combine(workerRoot, ".metrics", "mutate-coverage")).Should().BeFalse();
+        File.Exists(Path.Combine(workerRoot, ".metrics", "mutate", "Sample.edn")).Should().BeTrue();
+        File.Exists(Path.Combine(workerRoot, "src", "Demo", ".metrics", "mutate-coverage", "input.txt")).Should().BeTrue();
     }
 
     /// <summary>

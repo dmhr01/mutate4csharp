@@ -10,9 +10,9 @@ using Microsoft.Mutate4CSharp.Project;
 /// preserved 1:1 — generate (or reuse) coverage for the module under test, returning the baseline
 /// <see cref="TestRun"/> alongside a parsed <see cref="CoverageReport"/> — while the ecosystem adapter
 /// changes: the single <c>dotnet test --collect</c> invocation is both the baseline run and the
-/// coverage generator (decisions.md), coverlet writes a <c>coverage.cobertura.xml</c> under a GUID
-/// subdirectory of the results directory (so the newest one is located rather than a fixed path), and
-/// the report is parsed by <see cref="CoberturaLineCoverageParser"/>.
+/// coverage generator (decisions.md). Each fresh run has a new results directory; the newest
+/// <c>coverage.cobertura.xml</c> that coverlet writes beneath it is parsed by
+/// <see cref="CoberturaLineCoverageParser"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -38,21 +38,24 @@ using Microsoft.Mutate4CSharp.Project;
 public sealed class CoverageRunner : ICoverageRunner
 {
     private const long CoverageTimeoutMillis = 300_000L;
-    private const string ResultsDirectoryName = "TestResults";
+    private const string LegacyResultsDirectoryName = "TestResults";
     private const string CoberturaReportName = "coverage.cobertura.xml";
     private const string TrxSearchPattern = "*.trx";
 
+    private readonly string _workspaceRoot;
     private readonly ICommandExecutor _executor;
-    private readonly CoverageCleaner _cleaner = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CoverageRunner"/> class over the given command
     /// executor (the port of mutate4java's <c>ProcessCommandExecutor</c> dependency).
     /// </summary>
+    /// <param name="workspaceRoot">The workspace root that owns coverage results.</param>
     /// <param name="executor">The command executor used to run <c>dotnet test</c>.</param>
-    public CoverageRunner(ICommandExecutor executor)
+    public CoverageRunner(string workspaceRoot, ICommandExecutor executor)
     {
+        ArgumentNullException.ThrowIfNull(workspaceRoot);
         ArgumentNullException.ThrowIfNull(executor);
+        _workspaceRoot = Path.GetFullPath(workspaceRoot);
         _executor = executor;
     }
 
@@ -73,10 +76,9 @@ public sealed class CoverageRunner : ICoverageRunner
     /// </summary>
     /// <param name="module">The resolved production/test project pair to generate coverage for.</param>
     /// <param name="reuseCoverage">
-    /// When <see langword="true"/>, skips the fresh run and reuses the newest existing
-    /// <c>coverage.cobertura.xml</c> under the results directory if present; otherwise refreshes
-    /// coverage. When no existing report is found the returned report is empty (every site reads
-    /// uncovered), faithful to mutate4java.
+    /// When <see langword="true"/>, skips collection and reads the newest existing report for the
+    /// selected test project, falling back to its legacy <c>TestResults</c> directory if needed.
+    /// When neither contains a report the returned report is empty (every site reads uncovered).
     /// </param>
     /// <returns>The baseline run (or <see langword="null"/> on the reuse path) and the coverage report.</returns>
     public CoverageRun GenerateCoverage(ModuleResolution module, bool reuseCoverage)
@@ -84,11 +86,12 @@ public sealed class CoverageRunner : ICoverageRunner
         ArgumentNullException.ThrowIfNull(module);
         string testProjectFile = TestProjectFileOf(module);
         string testProjectDirectory = Path.GetDirectoryName(testProjectFile)!;
-        string resultsDirectory = Path.Combine(testProjectDirectory, ResultsDirectoryName);
-
         if (reuseCoverage)
         {
-            string? existingReport = NewestCoberturaReport(resultsDirectory);
+            string projectDirectory = CoverageResults.ProjectDirectory(_workspaceRoot, testProjectFile);
+            string? existingReport = CoverageResults.NewestFile(projectDirectory, CoberturaReportName)
+                ?? CoverageResults.NewestFile(
+                    Path.Combine(testProjectDirectory, LegacyResultsDirectoryName), CoberturaReportName);
             return new CoverageRun(
                 null,
                 CoberturaLineCoverageParser.Parse(existingReport),
@@ -97,17 +100,19 @@ public sealed class CoverageRunner : ICoverageRunner
                 0);
         }
 
-        _cleaner.DeleteStaleCoverage(resultsDirectory);
+        string resultsDirectory = CoverageResults.CreateRunDirectory(_workspaceRoot, testProjectFile);
         CommandResult result = _executor.Run(
             CoverageCommand(testProjectFile, resultsDirectory), testProjectDirectory, CoverageTimeoutMillis);
         TestRun baseline = new(result.ExitCode, result.Output, result.DurationMillis, result.TimedOut);
-        string? reportPath = result.ExitCode == 0 ? NewestCoberturaReport(resultsDirectory) : null;
+        string? reportPath = result.ExitCode == 0
+            ? CoverageResults.NewestFile(resultsDirectory, CoberturaReportName)
+            : null;
         return new CoverageRun(
             baseline,
             CoberturaLineCoverageParser.Parse(reportPath),
             false,
             reportPath is not null,
-            ExecutedTestCount(resultsDirectory));
+            TrxTestCountReader.CountExecutedTests(CoverageResults.NewestFile(resultsDirectory, TrxSearchPattern)));
     }
 
     private static IReadOnlyList<string> CoverageCommand(string testProjectFile, string resultsDirectory)
@@ -132,37 +137,5 @@ public sealed class CoverageRunner : ICoverageRunner
     {
         return module.TestProjectFile
             ?? throw new ArgumentException("Module resolution has no test project file.", nameof(module));
-    }
-
-    private static int ExecutedTestCount(string resultsDirectory)
-    {
-        return TrxTestCountReader.CountExecutedTests(NewestFile(resultsDirectory, TrxSearchPattern));
-    }
-
-    private static string? NewestCoberturaReport(string resultsDirectory)
-    {
-        return NewestFile(resultsDirectory, CoberturaReportName);
-    }
-
-    private static string? NewestFile(string directory, string searchPattern)
-    {
-        if (!Directory.Exists(directory))
-        {
-            return null;
-        }
-
-        string? newest = null;
-        DateTime newestWrite = DateTime.MinValue;
-        foreach (string file in Directory.EnumerateFiles(directory, searchPattern, SearchOption.AllDirectories))
-        {
-            DateTime write = File.GetLastWriteTimeUtc(file);
-            if (newest is null || write > newestWrite)
-            {
-                newest = file;
-                newestWrite = write;
-            }
-        }
-
-        return newest;
     }
 }

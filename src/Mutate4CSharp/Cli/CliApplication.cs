@@ -33,7 +33,7 @@ public sealed class CliApplication
             output,
             error,
             executor,
-            new CoverageRunner(new ProcessCommandExecutor()),
+            new CoverageRunner(workspaceRoot, new ProcessCommandExecutor()),
             new CopiedWorkspaceManager(),
             new PrintStreamProgressReporter(output))
     {

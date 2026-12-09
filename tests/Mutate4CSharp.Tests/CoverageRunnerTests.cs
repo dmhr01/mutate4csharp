@@ -12,15 +12,18 @@ using Microsoft.Mutate4CSharp.Project;
 /// <c>coverage.cobertura.xml</c> under a GUID subdirectory and a <c>.trx</c>) instead of spawning
 /// <c>dotnet test</c>. It asserts the same behaviors — fresh refresh, reuse, and missing-reuse — plus
 /// the C#/coverlet adaptations: the <c>--collect</c> command shape, the DD3 working directory and
-/// explicit test-project target, the deterministic-source-paths control, newest-report selection,
-/// stale-results cleaning, and the DD2(b) executed-test count. The real-coverlet reconciliation is the
+/// explicit test-project target, the deterministic-source-paths control, run-local results and
+/// project-scoped reuse, and the DD2(b) executed-test count. The real-coverlet reconciliation is the
 /// T16 integration test.
 /// </summary>
 public sealed class CoverageRunnerTests : IDisposable
 {
+    private static readonly DateTime OlderWriteTimeUtc = new(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private readonly string _workspaceRoot;
     private readonly string _testProjectDirectory;
     private readonly string _testProjectFile;
-    private readonly string _resultsDirectory;
+    private readonly string _legacyResultsDirectory;
     private readonly ModuleResolution _module;
 
     /// <summary>
@@ -30,10 +33,11 @@ public sealed class CoverageRunnerTests : IDisposable
     /// </summary>
     public CoverageRunnerTests()
     {
-        _testProjectDirectory = Path.Combine(Path.GetTempPath(), "m4cs-coverage-runner-" + Guid.NewGuid().ToString("N"));
+        _workspaceRoot = Path.Combine(Path.GetTempPath(), "m4cs-coverage-runner-" + Guid.NewGuid().ToString("N"));
+        _testProjectDirectory = Path.Combine(_workspaceRoot, "tests", "Demo.Tests");
         Directory.CreateDirectory(_testProjectDirectory);
         _testProjectFile = Path.Combine(_testProjectDirectory, "Demo.Tests.csproj");
-        _resultsDirectory = Path.Combine(_testProjectDirectory, "TestResults");
+        _legacyResultsDirectory = Path.Combine(_testProjectDirectory, "TestResults");
         _module = ModuleResolution.Resolved(
             "Demo", Path.Combine(_testProjectDirectory, "Demo.csproj"), _testProjectFile);
     }
@@ -43,9 +47,9 @@ public sealed class CoverageRunnerTests : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (Directory.Exists(_testProjectDirectory))
+        if (Directory.Exists(_workspaceRoot))
         {
-            Directory.Delete(_testProjectDirectory, recursive: true);
+            Directory.Delete(_workspaceRoot, recursive: true);
         }
 
         GC.SuppressFinalize(this);
@@ -63,11 +67,12 @@ public sealed class CoverageRunnerTests : IDisposable
     {
         RecordingCommandExecutor executor = new(exitCode: 0, onRun: results =>
         {
+            Directory.Exists(results).Should().BeTrue();
             WriteCoberturaReport(results, coveredLine: 5, hits: 3);
             WriteTrx(results, executed: 3);
         });
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module);
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(_module);
 
         executor.Invocations.Should().Be(1);
         executor.LastWorkingDirectory.Should().Be(_testProjectDirectory);
@@ -75,7 +80,8 @@ public sealed class CoverageRunnerTests : IDisposable
         executor.LastCommand.Should().ContainInOrder("dotnet", "test", _testProjectFile);
         executor.LastCommand.Should().Contain("--collect:XPlat Code Coverage");
         executor.LastCommand.Should().Contain("-p:DeterministicSourcePaths=false");
-        executor.LastCommand.Should().ContainInOrder("--results-directory", _resultsDirectory);
+        Directory.GetParent(executor.LastResultsDirectory)!.Parent!.FullName
+            .Should().Be(Path.Combine(_workspaceRoot, ".metrics", "mutate-coverage"));
         executor.LastCommand.Should().ContainInOrder("--logger", "trx");
         executor.LastCommand.Should().ContainInOrder("--filter", "type!=IntegrationTests&Category!=no-mutate");
 
@@ -88,44 +94,83 @@ public sealed class CoverageRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// When coverlet writes several <c>coverage.cobertura.xml</c> files (one per GUID subdirectory),
-    /// the newest by last-write time is the one parsed.
+    /// When the current run writes several reports and TRX files, the newest of each is parsed.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void RefreshParsesTheNewestCoberturaReport()
+    public void RefreshParsesTheNewestCoberturaReportAndTrxWithinTheRun()
     {
-        DateTime baseTime = new(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         RecordingCommandExecutor executor = new(exitCode: 0, onRun: results =>
         {
-            // Older report says line 5 is covered; newer report says it is not. Newest must win.
-            WriteCoberturaReport(results, coveredLine: 5, hits: 3, writeTimeUtc: baseTime);
-            WriteCoberturaReport(results, coveredLine: 5, hits: 0, writeTimeUtc: baseTime.AddMinutes(5));
+            WriteCoberturaReport(results, coveredLine: 5, hits: 3, writeTimeUtc: OlderWriteTimeUtc);
+            WriteCoberturaReport(results, coveredLine: 5, hits: 0, writeTimeUtc: OlderWriteTimeUtc.AddMinutes(5));
+            WriteTrx(Path.Combine(results, "old"), executed: 3, writeTimeUtc: OlderWriteTimeUtc);
+            WriteTrx(Path.Combine(results, "new"), executed: 7, writeTimeUtc: OlderWriteTimeUtc.AddMinutes(5));
         });
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module);
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(_module);
 
+        run.ReportAvailable.Should().BeTrue();
         run.Report.Covers(Key("Sample.cs"), 5).Should().BeFalse();
+        run.ExecutedTestCount.Should().Be(7);
     }
 
     /// <summary>
-    /// The stale results directory is deleted before the fresh run, so artifacts a previous run left
-    /// behind cannot leak into the new report.
+    /// Neither legacy nor earlier tool-owned results may supply XML or TRX to this run, even if
+    /// newer by timestamp or linked into the current run. Both sets of files remain intact.
     /// </summary>
-    [Fact]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     [Trait("type", "UnitTests")]
-    public void RefreshDeletesStaleResultsDirectoryBeforeRunning()
+    public void RefreshIgnoresAndPreservesExistingResults(bool writesCurrentResults)
     {
-        Directory.CreateDirectory(_resultsDirectory);
-        string staleArtifact = Path.Combine(_resultsDirectory, "stale.txt");
-        File.WriteAllText(staleArtifact, "stale");
+        DateTime later = OlderWriteTimeUtc.AddMinutes(5);
+        string legacyReport = WriteCoberturaReport(_legacyResultsDirectory, coveredLine: 11, hits: 1, writeTimeUtc: later);
+        string legacyTrx = WriteTrx(_legacyResultsDirectory, executed: 17, writeTimeUtc: later);
+        byte[] legacyReportBytes = File.ReadAllBytes(legacyReport);
+        byte[] legacyTrxBytes = File.ReadAllBytes(legacyTrx);
+
+        RecordingCommandExecutor previous = new(exitCode: 0, onRun: results =>
+        {
+            WriteCoberturaReport(results, coveredLine: 9, hits: 1, writeTimeUtc: later);
+            WriteTrx(results, executed: 23, writeTimeUtc: later);
+        });
+        new CoverageRunner(_workspaceRoot, previous).GenerateCoverage(_module);
+        string previousReport = Directory.EnumerateFiles(
+            previous.LastResultsDirectory, "coverage.cobertura.xml", SearchOption.AllDirectories).Single();
+        string previousTrx = Path.Combine(previous.LastResultsDirectory, "run.trx");
+        byte[] previousReportBytes = File.ReadAllBytes(previousReport);
+        byte[] previousTrxBytes = File.ReadAllBytes(previousTrx);
+
         RecordingCommandExecutor executor = new(exitCode: 0, onRun: results =>
-            WriteCoberturaReport(results, coveredLine: 5, hits: 1));
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Directory.CreateSymbolicLink(Path.Combine(results, "linked-results"), _legacyResultsDirectory);
+                File.CreateSymbolicLink(Path.Combine(results, "linked.trx"), previousTrx);
+            }
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module);
+            if (writesCurrentResults)
+            {
+                WriteCoberturaReport(results, coveredLine: 5, hits: 1, writeTimeUtc: OlderWriteTimeUtc);
+                WriteTrx(results, executed: 3, writeTimeUtc: OlderWriteTimeUtc);
+            }
+        });
 
-        File.Exists(staleArtifact).Should().BeFalse();
-        run.ReportAvailable.Should().BeTrue();
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(_module);
+
+        executor.LastResultsDirectory.Should().NotBe(previous.LastResultsDirectory);
+        Path.GetDirectoryName(executor.LastResultsDirectory).Should().Be(Path.GetDirectoryName(previous.LastResultsDirectory));
+        run.ReportAvailable.Should().Be(writesCurrentResults);
+        run.Report.Covers(Key("Sample.cs"), 5).Should().Be(writesCurrentResults);
+        run.Report.Covers(Key("Sample.cs"), 9).Should().BeFalse();
+        run.Report.Covers(Key("Sample.cs"), 11).Should().BeFalse();
+        run.ExecutedTestCount.Should().Be(writesCurrentResults ? 3 : 0);
+        File.ReadAllBytes(legacyReport).Should().Equal(legacyReportBytes);
+        File.ReadAllBytes(legacyTrx).Should().Equal(legacyTrxBytes);
+        File.ReadAllBytes(previousReport).Should().Equal(previousReportBytes);
+        File.ReadAllBytes(previousTrx).Should().Equal(previousTrxBytes);
     }
 
     /// <summary>
@@ -142,7 +187,7 @@ public sealed class CoverageRunnerTests : IDisposable
             WriteTrx(results, executed: 0);
         });
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module);
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(_module);
 
         run.ExecutedTestCount.Should().Be(0);
     }
@@ -158,7 +203,7 @@ public sealed class CoverageRunnerTests : IDisposable
         RecordingCommandExecutor executor = new(exitCode: 0, onRun: results =>
             WriteCoberturaReport(results, coveredLine: 5, hits: 1));
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module);
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(_module);
 
         run.ExecutedTestCount.Should().Be(0);
     }
@@ -174,7 +219,7 @@ public sealed class CoverageRunnerTests : IDisposable
         RecordingCommandExecutor executor = new(exitCode: 1, onRun: results =>
             WriteCoberturaReport(results, coveredLine: 5, hits: 3));
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module);
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(_module);
 
         run.Baseline.Should().NotBeNull();
         run.Baseline!.ExitCode.Should().Be(1);
@@ -183,47 +228,92 @@ public sealed class CoverageRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// The reuse path reuses the newest existing report without invoking the executor, returning a
-    /// null baseline and the reused-report flags — the port of mutate4java's
-    /// <c>reusesExistingJacocoXmlWhenRequested</c>.
+    /// Reuse selects the newest report for the selected project before consulting legacy results,
+    /// even when a legacy report is newer.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void ReuseReusesExistingReportWithoutRunning()
+    public void ReusePrefersNewestReportForTheSelectedTestProject()
     {
-        WriteCoberturaReport(_resultsDirectory, coveredLine: 5, hits: 3);
-        RecordingCommandExecutor executor = new(exitCode: 0, onRun: _ =>
-            throw new InvalidOperationException("Executor must not run on the reuse path."));
+        WriteCoberturaReport(_legacyResultsDirectory, coveredLine: 11, hits: 1, writeTimeUtc: OlderWriteTimeUtc.AddDays(1));
+        RecordingCommandExecutor earlier = new(exitCode: 0, onRun: results =>
+            WriteCoberturaReport(results, coveredLine: 5, hits: 1, writeTimeUtc: OlderWriteTimeUtc));
+        RecordingCommandExecutor latest = new(exitCode: 0, onRun: results =>
+            WriteCoberturaReport(results, coveredLine: 9, hits: 1, writeTimeUtc: OlderWriteTimeUtc.AddHours(1)));
+        new CoverageRunner(_workspaceRoot, latest).GenerateCoverage(_module);
+        new CoverageRunner(_workspaceRoot, earlier).GenerateCoverage(_module);
+        string newestReport = Directory.EnumerateFiles(
+            latest.LastResultsDirectory, "coverage.cobertura.xml", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(newestReport);
+        DateTime writeTime = File.GetLastWriteTimeUtc(newestReport);
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module, reuseCoverage: true);
+        ModuleResolution selected = OperatingSystem.IsWindows()
+            ? ModuleResolution.Resolved(_module.ProjectName!, _module.ProjectFile!, _testProjectFile.ToUpperInvariant())
+            : _module;
+        CoverageRun run = ReuseCoverage(selected);
 
-        executor.Invocations.Should().Be(0);
+        run.Baseline.Should().BeNull();
+        run.Reused.Should().BeTrue();
+        run.ReportAvailable.Should().BeTrue();
+        run.ExecutedTestCount.Should().Be(0);
+        run.Report.Covers(Key("Sample.cs"), 5).Should().BeFalse();
+        run.Report.Covers(Key("Sample.cs"), 9).Should().BeTrue();
+        run.Report.Covers(Key("Sample.cs"), 11).Should().BeFalse();
+        File.ReadAllBytes(newestReport).Should().Equal(before);
+        File.GetLastWriteTimeUtc(newestReport).Should().Be(writeTime);
+    }
+
+    /// <summary>Legacy results are a read-only fallback when there is no tool-owned report.</summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void ReuseFallsBackToLegacyReportWithoutRewritingIt()
+    {
+        string report = WriteCoberturaReport(_legacyResultsDirectory, coveredLine: 5, hits: 3);
+        byte[] before = File.ReadAllBytes(report);
+        DateTime writeTime = File.GetLastWriteTimeUtc(report);
+
+        CoverageRun run = ReuseCoverage(_module);
+
         run.Baseline.Should().BeNull();
         run.Reused.Should().BeTrue();
         run.ReportAvailable.Should().BeTrue();
         run.ExecutedTestCount.Should().Be(0);
         run.Report.Covers(Key("Sample.cs"), 5).Should().BeTrue();
+        File.ReadAllBytes(report).Should().Equal(before);
+        File.GetLastWriteTimeUtc(report).Should().Be(writeTime);
+        Directory.Exists(Path.Combine(_workspaceRoot, ".metrics")).Should().BeFalse();
     }
 
     /// <summary>
-    /// The reuse path with no existing report returns an empty report in which every site reads
-    /// uncovered — the port of mutate4java's <c>reportsMissingCoverageWhenReuseRequestedWithoutJacocoXml</c>
-    /// (mutate4java returns an empty report here, not an all-covered one).
+    /// A report under a different test project with the same file name cannot provide coverage.
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]
-    public void ReuseWithoutExistingReportReportsEmptyCoverage()
+    public void ReuseWithOnlyAnotherProjectsReportTreatsSitesAsUncovered()
     {
-        RecordingCommandExecutor executor = new(exitCode: 0, onRun: _ =>
-            throw new InvalidOperationException("Executor must not run on the reuse path."));
+        ModuleResolution other = ModuleResolution.Resolved(
+            _module.ProjectName!, _module.ProjectFile!, Path.Combine(_workspaceRoot, "other", "Demo.Tests.csproj"));
+        RecordingCommandExecutor executor = new(exitCode: 0, onRun: results =>
+            WriteCoberturaReport(results, coveredLine: 5, hits: 1));
+        new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(other);
 
-        CoverageRun run = new CoverageRunner(executor).GenerateCoverage(_module, reuseCoverage: true);
+        CoverageRun run = ReuseCoverage(_module);
 
-        executor.Invocations.Should().Be(0);
         run.Baseline.Should().BeNull();
         run.Reused.Should().BeTrue();
         run.ReportAvailable.Should().BeFalse();
         run.Report.Covers(Key("Sample.cs"), 5).Should().BeFalse();
+    }
+
+    private CoverageRun ReuseCoverage(ModuleResolution module)
+    {
+        RecordingCommandExecutor executor = new(exitCode: 0, onRun: _ =>
+            throw new InvalidOperationException("Executor must not run on the reuse path."));
+
+        CoverageRun run = new CoverageRunner(_workspaceRoot, executor).GenerateCoverage(module, reuseCoverage: true);
+
+        executor.Invocations.Should().Be(0);
+        return run;
     }
 
     private string Key(string relativePath)
@@ -231,7 +321,7 @@ public sealed class CoverageRunnerTests : IDisposable
         return CoberturaLineCoverageParser.NormalizeSourcePath(Path.Combine(_testProjectDirectory, relativePath));
     }
 
-    private void WriteCoberturaReport(string resultsDirectory, int coveredLine, int hits, DateTime? writeTimeUtc = null)
+    private string WriteCoberturaReport(string resultsDirectory, int coveredLine, int hits, DateTime? writeTimeUtc = null)
     {
         string reportDirectory = Path.Combine(resultsDirectory, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(reportDirectory);
@@ -241,12 +331,21 @@ public sealed class CoverageRunnerTests : IDisposable
         {
             File.SetLastWriteTimeUtc(reportFile, writeTimeUtc.Value);
         }
+
+        return reportFile;
     }
 
-    private static void WriteTrx(string resultsDirectory, int executed)
+    private static string WriteTrx(string resultsDirectory, int executed, DateTime? writeTimeUtc = null)
     {
         Directory.CreateDirectory(resultsDirectory);
-        File.WriteAllText(Path.Combine(resultsDirectory, "run.trx"), TrxXml(executed));
+        string trxFile = Path.Combine(resultsDirectory, "run.trx");
+        File.WriteAllText(trxFile, TrxXml(executed));
+        if (writeTimeUtc is not null)
+        {
+            File.SetLastWriteTimeUtc(trxFile, writeTimeUtc.Value);
+        }
+
+        return trxFile;
     }
 
     private static string CoberturaXml(string sourceBase, int line, int hits)
@@ -307,6 +406,8 @@ public sealed class CoverageRunnerTests : IDisposable
 
         public long LastTimeoutMillis { get; private set; }
 
+        public string LastResultsDirectory { get; private set; } = string.Empty;
+
         public CommandResult Run(IReadOnlyList<string> command, string workingDirectory)
         {
             return Run(command, workingDirectory, 0L);
@@ -318,7 +419,8 @@ public sealed class CoverageRunnerTests : IDisposable
             LastCommand = command;
             LastWorkingDirectory = workingDirectory;
             LastTimeoutMillis = timeoutMillis;
-            _onRun(ResultsDirectoryOf(command));
+            LastResultsDirectory = ResultsDirectoryOf(command);
+            _onRun(LastResultsDirectory);
             return new CommandResult(_exitCode, "baseline output", 4321, false);
         }
 
