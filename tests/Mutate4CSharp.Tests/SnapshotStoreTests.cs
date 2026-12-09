@@ -214,6 +214,70 @@ public sealed class SnapshotStoreTests : IDisposable
     }
 
     /// <summary>
+    /// Snapshot access rejects linked output ancestors and snapshot files without changing their targets.
+    /// </summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void RejectsLinkedSnapshotPathsWithoutChangingTheirTargets()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string file = WriteFile(
+            "src/Demo/Sample.cs",
+            "namespace Demo;\n\npublic class Sample\n{\n    public bool Check(int value) => value > 0;\n}\n");
+        string external = Path.Combine(Path.GetTempPath(), "m4cs-linked-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(external);
+        try
+        {
+            string sentinel = Path.Combine(external, "sentinel.edn");
+            File.WriteAllText(sentinel, "preserve");
+            string metricsDirectory = Path.Combine(_tempDir, ".metrics");
+            Directory.CreateSymbolicLink(metricsDirectory, external);
+
+            try
+            {
+                Action ancestorLink = () => new SnapshotStore().LoadHistory(_tempDir, file);
+
+                ancestorLink.Should().Throw<IOException>().WithMessage("*Unsafe mutation snapshot path*");
+                File.ReadAllText(sentinel).Should().Be("preserve");
+            }
+            finally
+            {
+                Directory.Delete(metricsDirectory);
+            }
+
+            string mutateDirectory = SnapshotPaths.MutateDirectory(_tempDir);
+            Directory.CreateDirectory(mutateDirectory);
+            string linkedSnapshot = Path.Combine(mutateDirectory, "Demo.Sample.edn");
+            File.CreateSymbolicLink(linkedSnapshot, sentinel);
+
+            try
+            {
+                Action snapshotLink = () => new SnapshotStore().LoadHistory(_tempDir, file);
+
+                snapshotLink.Should().Throw<IOException>().WithMessage("*Unsafe mutation snapshot path*");
+                File.ReadAllText(sentinel).Should().Be("preserve");
+            }
+            finally
+            {
+                File.Delete(linkedSnapshot);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(Path.Combine(_tempDir, ".metrics")))
+            {
+                Directory.Delete(Path.Combine(_tempDir, ".metrics"), recursive: true);
+            }
+
+            Directory.Delete(external, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Running two partial-type files sharing a namespace preserves forms and outcomes from both files
     /// and replaces only the re-analyzed file's entries on a subsequent run.
     /// </summary>

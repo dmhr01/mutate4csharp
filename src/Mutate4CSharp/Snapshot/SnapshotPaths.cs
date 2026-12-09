@@ -31,7 +31,11 @@ public static class SnapshotPaths
     public static string MutateDirectory(string workspaceRoot)
     {
         ArgumentNullException.ThrowIfNull(workspaceRoot);
-        return Path.GetFullPath(Path.Combine(workspaceRoot, ".metrics", "mutate"));
+        string metricsDirectory = Path.Combine(Path.GetFullPath(workspaceRoot), ".metrics");
+        EnsureSafeDirectory(metricsDirectory);
+        string mutateDirectory = Path.Combine(metricsDirectory, "mutate");
+        EnsureSafeDirectory(mutateDirectory);
+        return mutateDirectory;
     }
 
     /// <summary>
@@ -87,6 +91,7 @@ public static class SnapshotPaths
                 $"Snapshot path escapes metrics directory for namespace '{@namespace}'.", nameof(@namespace));
         }
 
+        EnsureSafeEntry(candidate);
         return candidate;
     }
 
@@ -99,15 +104,109 @@ public static class SnapshotPaths
     {
         ArgumentNullException.ThrowIfNull(workspaceRoot);
         string mutateDir = MutateDirectory(workspaceRoot);
-        if (!Directory.Exists(mutateDir))
+        return EnumerateSafeTree(mutateDir).Files;
+    }
+
+    /// <summary>
+    /// Enumerates snapshot subdirectories without following links.
+    /// </summary>
+    /// <param name="workspaceRoot">The workspace root.</param>
+    /// <returns>Existing subdirectories in descending path-length order.</returns>
+    internal static IReadOnlyList<string> EnumerateSnapshotDirectories(string workspaceRoot)
+    {
+        ArgumentNullException.ThrowIfNull(workspaceRoot);
+        string mutateDir = MutateDirectory(workspaceRoot);
+        return [.. EnumerateSafeTree(mutateDir).Directories.OrderByDescending(path => path.Length)];
+    }
+
+    private static (IReadOnlyList<string> Files, IReadOnlyList<string> Directories) EnumerateSafeTree(string root)
+    {
+        FileAttributes? rootAttributes = ReadAttributes(root);
+        if (rootAttributes is null)
         {
-            return [];
+            return (Array.Empty<string>(), Array.Empty<string>());
         }
 
-        return
-        [
-            .. Directory.EnumerateFiles(mutateDir, "*.edn", SearchOption.AllDirectories)
-                .OrderBy(path => path, StringComparer.Ordinal),
-        ];
+        if ((rootAttributes.Value & FileAttributes.Directory) == 0)
+        {
+            throw new IOException($"Mutation snapshot path '{root}' is not a directory.");
+        }
+
+        List<string> files = [];
+        List<string> directories = [];
+        Stack<string> pending = new();
+        pending.Push(root);
+
+        while (pending.TryPop(out string? directory))
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                FileAttributes? attributes = ReadAttributes(entry);
+                if (attributes is null)
+                {
+                    continue;
+                }
+
+                if ((attributes.Value & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw UnsafeSnapshotPath(entry);
+                }
+
+                if ((attributes.Value & FileAttributes.Directory) != 0)
+                {
+                    directories.Add(entry);
+                    pending.Push(entry);
+                }
+                else if (string.Equals(Path.GetExtension(entry), ".edn", StringComparison.Ordinal))
+                {
+                    files.Add(entry);
+                }
+            }
+        }
+
+        return ([.. files.OrderBy(path => path, StringComparer.Ordinal)], directories);
     }
+
+    private static void EnsureSafeDirectory(string path)
+    {
+        FileAttributes? attributes = ReadAttributes(path);
+        if (attributes is null)
+        {
+            return;
+        }
+
+        if ((attributes.Value & FileAttributes.ReparsePoint) != 0)
+        {
+            throw UnsafeSnapshotPath(path);
+        }
+
+        if ((attributes.Value & FileAttributes.Directory) == 0)
+        {
+            throw new IOException($"Mutation snapshot path '{path}' is not a directory.");
+        }
+    }
+
+    private static void EnsureSafeEntry(string path)
+    {
+        FileAttributes? attributes = ReadAttributes(path);
+        if (attributes is not null && (attributes.Value & FileAttributes.ReparsePoint) != 0)
+        {
+            throw UnsafeSnapshotPath(path);
+        }
+    }
+
+    private static FileAttributes? ReadAttributes(string path)
+    {
+        try
+        {
+            return File.GetAttributes(path);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static SnapshotOutputPathException UnsafeSnapshotPath(string path) =>
+        new($"Unsafe mutation snapshot path '{path}': symbolic links and reparse points are not supported.");
 }

@@ -576,6 +576,45 @@ public sealed class CliApplicationTests : IDisposable
         File.ReadAllText(file).Should().Be(OriginalSource);
     }
 
+    /// <summary>A linked mutation snapshot destination reports a setup failure without changing its target.</summary>
+    [Fact]
+    [Trait("type", "UnitTests")]
+    public void RejectsLinkedMutationSnapshotOutputWithExitTwo()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Windows symlink creation can require privileges not available on test hosts.
+        }
+
+        string file = WriteSourceFile();
+        string metricsDirectory = Path.Combine(_tempDir, ".metrics");
+        string linkedTarget = Path.Combine(_tempDir, "linked-target");
+        Directory.CreateDirectory(linkedTarget);
+        string sentinel = Path.Combine(linkedTarget, "sentinel.txt");
+        File.WriteAllText(sentinel, "preserve");
+        Directory.CreateSymbolicLink(metricsDirectory, linkedTarget);
+
+        try
+        {
+            StringWriter error = new();
+            StubExecutor executor = new();
+
+            int exit = Application(new StringWriter(), error, executor, new StubCoverageRunner(EmptyCoverage()))
+                .Execute([Relative(file), "--update-manifest"]);
+
+            exit.Should().Be(2);
+            error.ToString().Should().Contain("Unsafe mutation snapshot path").And.Contain(metricsDirectory);
+            executor.Invocations.Should().Be(0);
+            File.ReadAllText(sentinel).Should().Be("preserve");
+            File.ReadAllText(file).Should().Be(OriginalSource);
+        }
+        finally
+        {
+            Directory.Delete(metricsDirectory);
+            Directory.Delete(linkedTarget, recursive: true);
+        }
+    }
+
     /// <summary><c>--lines</c> restricts the run to the requested lines with the floor timeout.</summary>
     [Fact]
     [Trait("type", "UnitTests")]

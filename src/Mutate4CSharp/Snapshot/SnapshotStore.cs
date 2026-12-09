@@ -315,7 +315,7 @@ public sealed class SnapshotStore
         }
 
         DropStaleFiles(existing, canonicalPaths, touchedNamespaces, fileKey);
-        RemoveEmptySubdirectories(SnapshotPaths.MutateDirectory(workspaceRoot));
+        RemoveEmptySubdirectories(workspaceRoot);
         return written;
     }
 
@@ -587,15 +587,9 @@ public sealed class SnapshotStore
         }
     }
 
-    private static void RemoveEmptySubdirectories(string mutateDir)
+    private static void RemoveEmptySubdirectories(string workspaceRoot)
     {
-        if (!Directory.Exists(mutateDir))
-        {
-            return;
-        }
-
-        foreach (string subDir in Directory.EnumerateDirectories(mutateDir, "*", SearchOption.AllDirectories)
-                     .OrderByDescending(path => path.Length))
+        foreach (string subDir in SnapshotPaths.EnumerateSnapshotDirectories(workspaceRoot))
         {
             if (!Directory.EnumerateFileSystemEntries(subDir).Any())
             {

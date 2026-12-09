@@ -5,6 +5,7 @@ using Microsoft.Mutate4CSharp.Engine;
 using Microsoft.Mutate4CSharp.Exec;
 using Microsoft.Mutate4CSharp.Project;
 using Microsoft.Mutate4CSharp.Report;
+using Microsoft.Mutate4CSharp.Snapshot;
 
 /// <summary>
 /// The CLI application root: parses a request and, when it is runnable, hands it to the wired
@@ -18,6 +19,7 @@ public sealed class CliApplication
 {
     private readonly CliExecution _execution;
     private readonly CliRequestParser _requestParser;
+    private readonly TextWriter _error;
 
     /// <summary>
     /// Initializes an application with the production coverage runner, workspace manager, and progress
@@ -116,6 +118,7 @@ public sealed class CliApplication
         ArgumentNullException.ThrowIfNull(workspaceRoot);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
+        _error = error;
         ProjectLayout layout = new(workspaceRoot);
         _requestParser = new CliRequestParser(output, error);
         _execution = new CliExecutionFactory().Create(
@@ -138,6 +141,14 @@ public sealed class CliApplication
             return parse.ExitCode;
         }
 
-        return _execution.Execute(parse.Arguments!);
+        try
+        {
+            return _execution.Execute(parse.Arguments!);
+        }
+        catch (SnapshotOutputPathException ex)
+        {
+            _error.Write(ex.Message + "\n");
+            return 2;
+        }
     }
 }

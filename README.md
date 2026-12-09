@@ -209,6 +209,9 @@ to:
 .metrics/mutate/<namespace>.edn
 ```
 
+Snapshot reads, writes, and cleanup reject symbolic links and other reparse points in `.metrics/mutate`
+or its contents with exit `2`; the tool does not follow them or modify their targets.
+
 Each snapshot contains `:version 1`, `:tested-at`, `:source`, `:namespace`, `:outcomes`, and
 `:forms`:
 
