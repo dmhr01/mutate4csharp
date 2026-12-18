@@ -28,9 +28,6 @@ place (`docs/decisions.md`) and cannot rot.
    anything outside this repo.
 3. Separation of duties (strict). Do not cross roles: the Architect designs, the Implementor
    implements, the Verifier verifies, the Orchestrator coordinates, and the developer makes final decisions.
-4. Never touch `master`. Work on a branch named `vibe/<feature_name>`. `master` is a protected branch
-   on the remote (`microsoft/mutate4csharp`): direct pushes are blocked and every change — including
-   doc/seed changes — must land via a pull request.
 5. Never deploy.
 6. Stop and ask the developer when a task needs a product or architecture decision.
 7. The developer can invoke any agent on demand.
