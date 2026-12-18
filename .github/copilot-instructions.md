@@ -28,15 +28,15 @@ place (`docs/decisions.md`) and cannot rot.
    anything outside this repo.
 3. Separation of duties (strict). Do not cross roles: the Architect designs, the Implementor
    implements, the Verifier verifies, the Orchestrator coordinates, and the developer makes final decisions.
-5. Never deploy.
-6. Stop and ask the developer when a task needs a product or architecture decision.
-7. The developer can invoke any agent on demand.
-8. Tests are fidelity-first: every `mutate4java` test has a faithful C# counterpart asserting the same
+4. Never deploy.
+5. Stop and ask the developer when a task needs a product or architecture decision.
+6. The developer can invoke any agent on demand.
+7. Tests are fidelity-first: every `mutate4java` test has a faithful C# counterpart asserting the same
    behavior. Beyond parity, add fine-grained unit tests for business logic and integration tests only
    for critical paths — don't overdo it. Avoid timing-sensitive tests.
-9. Never use the `internal` access modifier on any C# construct — use the least-privilege
+8. Never use the `internal` access modifier on any C# construct — use the least-privilege
    alternative; if it is a must, flag it.
-10. Record durable facts in the relevant `.github/agents/<agent>.md` (or this file if cross-cutting),
+9. Record durable facts in the relevant `.github/agents/<agent>.md` (or this file if cross-cutting),
     not global Copilot Memory.
 
 ## Fidelity contract (this port)
