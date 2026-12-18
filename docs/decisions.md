@@ -40,7 +40,7 @@ authoritative behavioral contract is the read-only `../mutate4java` (`spec.md` +
 | Helper visibility | **`public`** by default (`file` where trivially single-file) | guardrail #9: never `internal` |
 | Manifest marker | `/* mutate4csharp-manifest … */`, `version=1` | wider `kind` vocabulary (DD1) |
 
-## Deliberate departures from mutate4java (approved by Mr. Das)
+## Deliberate departures from mutate4java (approved by the developer)
 
 Default stance is **zero** behavioral departures; the CRAP-era departures do **not** apply (this is a
 mutation tool, not a complexity/CRAP analyzer). The following five are approved:

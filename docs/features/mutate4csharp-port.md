@@ -30,7 +30,7 @@ codes; adapt only the ecosystem adapters. Every Java test gets a faithful C# cou
 - Cannot faithfully exclude strings / char / comments / generic `<>` or do numeric-vs-reference
   typing.
 
-**Ruled by Mr. Das: O1.**
+**Ruled by the developer: O1.**
 
 ## Slices (Sx)
 
@@ -42,7 +42,7 @@ codes; adapt only the ecosystem adapters. Every Java test gets a faithful C# cou
 | S4 | Exec: process/test executor (async drain, tree-kill, `dotnet test`), coverage runner (coverlet → Cobertura), workspace copy/isolation, parallel worker pool + cleanup | S1 |
 | S5 | Engine orchestration + CLI wiring: `CliExecution(+Factory)`, `ExecutionContext`, `BaselineRunner`, `MutationRunPlanner`, `MutationExecution`, `ExecutionOutcomeWriter`, `ManifestWriter`, `CliApplication` | S2, S3, S4 |
 | S6 | Integration/acceptance tier (real .NET SDK + coverlet), gated `[Trait("type","IntegrationTests")]` | S5 |
-| S7 | **Independent evaluation gate:** a fresh reviewer on model `gpt-5.6-sol`, briefed with **Mr. Das's original requirements only** (no design docs, decisions, or departures), assesses the finished port and reports pass / gaps | S6 |
+| S7 | **Independent evaluation gate:** a fresh reviewer on model `gpt-5.6-sol`, briefed with **the developer's original requirements only** (no design docs, decisions, or departures), assesses the finished port and reports pass / gaps | S6 |
 | S8 | **Real-world dogfooding ("rubber meets the road"):** once the whole port is merged + pushed, run the finished `mutate4csharp` against three sibling C# repos — `../crap4csharp`, this repo (`mutate4csharp`, self-mutation), and `../dry4csharp` — and capture mutation results + any tool defects | S7 (post-merge) |
 
 **Critical path:** S1 → S2 → S3 → S5 → S6 → S7 → S8. After S1, Track A (S2 → S3) runs concurrently
@@ -73,7 +73,7 @@ S8 only once the entire port is merged and pushed.**
 | T17 | S6 | Process/test executor IT on real `dotnet test` | integration |
 | T18 | S6 | `MainAcceptanceTest` — end-to-end .NET sample projects; `TestProjectFactory` (csproj + xUnit + `type`/`no-mutate` traits) | acceptance |
 | T19 | S7 | **Independent evaluation:** launch a `gpt-5.6-sol` agent whose entire brief is the **`## Requirements` section of this feature doc, verbatim** — and nothing else (not the rest of this file, not `decisions.md`, not DD1–DD3, not any design rationale). It independently inspects `mutate4csharp` (and may consult the read-only `mutate4java` the requirements name) and reports whether the port meets the requirements. | independent report |
-| T20 | S8 | **Dogfood on real code:** run the built `mutate4csharp` against representative covered `.cs` files in `../crap4csharp`, `mutate4csharp` (self), and `../dry4csharp` (each needs a `<Project>.Tests\|.UnitTests` with unit tests); capture killed / survived / uncovered + any tool defects and report to Mr. Das. | dogfood results |
+| T20 | S8 | **Dogfood on real code:** run the built `mutate4csharp` against representative covered `.cs` files in `../crap4csharp`, `mutate4csharp` (self), and `../dry4csharp` (each needs a `<Project>.Tests\|.UnitTests` with unit tests); capture killed / survived / uncovered + any tool defects and report to the developer. | dogfood results |
 
 ## Risks (Rx)
 
@@ -113,7 +113,7 @@ S8 only once the entire port is merged and pushed.**
 - **D4** — Non-`dotnet` build systems (spec §15).
 - **D5** — External coverage handling under `--test-command` (spec §9: sites treated as covered).
 - **D6** — C#-only construct mutations beyond the ported set (null-coalescing, pattern ops, switch
-  arms) — flagged superset only if Mr. Das requests it.
+  arms) — flagged superset only if the developer requests it.
 
 ## Notes & Decisions
 
@@ -122,14 +122,14 @@ S8 only once the entire port is merged and pushed.**
 - Namespace `Microsoft.Mutate4CSharp`; **single-exe** layout; `net8.0`; manifest marker
   `mutate4csharp-manifest`.
 - Seeded on `master` **via PR** (master is remote-protected). Implementation runs on
-  `vibe/mutate4csharp-port`; JARVIS creates that branch and drives T1 → T18 via Dave/Bhaskar, with
-  Anders review per task.
-- **Independent evaluation (S7/T19):** at Mr. Das's instruction, once the entire port is complete it is
+  `vibe/mutate4csharp-port`; the Orchestrator creates that branch and drives T1 → T18 via the
+  Implementor and Verifier, with a review by the Architect for each task.
+- **Independent evaluation (S7/T19):** at the developer's instruction, once the entire port is complete it is
   evaluated by an independent `gpt-5.6-sol` agent whose entire brief is the **`## Requirements` section
   of this feature doc, verbatim, and nothing else** — deliberately withheld are the rest of this file,
   `docs/decisions.md`, the DD1–DD3 departures, and all design rationale — so the judgment is unbiased.
   Intended consequence: the evaluator is unaware the departures were sanctioned, so it may report
-  DD1–DD3 as deviations; that raw signal goes to Mr. Das.
+  DD1–DD3 as deviations; that raw signal goes to the developer.
 - **Real-world dogfooding (S8/T20):** once the entire port is merged and pushed, the finished tool is
   run against three sibling C# repos — `../crap4csharp`, this repo (`mutate4csharp`, self-mutation),
   and `../dry4csharp` — the actual rubber-meets-the-road validation. Each target must be a buildable C#
@@ -137,62 +137,62 @@ S8 only once the entire port is merged and pushed.**
   manifest into a target's source on clean runs and mutates worker copies — dogfooding the **external**
   siblings should run against copies (or with explicit authorization) to respect the "write only within
   this repo" guardrail; self-mutation of `mutate4csharp` is in scope. Surviving mutants + tool defects
-  report back to Mr. Das.
-- **Carry-forward — T15 wiring (Anders, T4 review):** keep `Program` as the .NET entry point — wire
+  report back to the developer.
+- **Carry-forward — T15 wiring (Architect, T4 review):** keep `Program` as the .NET entry point — wire
   `Program.Main(args)` → `Cli.Main.run(...)` → `CliApplication.execute` + `ExitIfNeeded`; do **not**
   make `Cli.Main` an entry point. Treat `ParseOutcome.ExitCode == -1` as "continue with `Arguments`",
   distinct from `0` (help success) — the faithful magic-number contract. Also `CliExecution` calls
   `ScanMode.Render(parsed, context.SourceFile, context.Analysis)` (pure `ScanMode` takes DTOs, not
   `ExecutionContext`, to avoid a Selection→Engine upward dependency).
-- **Carry-forward — S3/selection (Anders, T7 review):** the synthetic `file:` fallback scope is
+- **Carry-forward — S3/selection (Architect, T7 review):** the synthetic `file:` fallback scope is
   stamped on `CurrentScope` but has **no** manifest entry; when the differential selector consumes
   `ScopeId`, a `file:`-scoped site (no matching manifest scope) must degrade gracefully
   (conservative-select), mirroring Java's tolerance of its `"unknown"` default.
-- **Carry-forward — T12/T16 coverage reconciliation (Anders, T8 review):** `NormalizeSourcePath`
+- **Carry-forward — T12/T16 coverage reconciliation (Architect, T8 review):** `NormalizeSourcePath`
   (`GetFullPath`) does NOT undo deterministic-build path remapping (`DeterministicSourcePaths`/`PathMap`/
   SourceLink → `/_/…` placeholders), symlinks, or a relative-vs-CWD basis — any of which makes
   coverlet's `<source>` fail to reconcile with on-disk site paths → all-uncovered. T12's coverage run
   should control `DeterministicSourcePaths` (a real on-disk `<source>`); **T16 must be an end-to-end
   reconciliation test on a REAL coverlet report** (not synthetic XML), asserting a known-covered line's
   key is present. T10 must call `NormalizeSourcePath(MutationSite.File)` exactly once at the boundary.
-- **Carry-forward — T12/T15 DD3 cwd (Anders, T11 review, CRITICAL):** the default test command is
+- **Carry-forward — T12/T15 DD3 cwd (Architect, T11 review, CRITICAL):** the default test command is
   project-less (faithful to Java `mvn test`), but `dotnet test` binds to the directory's project/
   **solution** — a `.sln` runs the WHOLE solution, silently violating DD3 (wrong baseline + coverage).
   T12/T15 MUST invoke the executor with **working directory = `Path.GetDirectoryName(TestProjectFile)`**
   (or append the explicit `<Project>.Tests.csproj`) so `dotnet test` binds to exactly that one project.
   Also carry the CA1849 pattern (`await Task.WhenAll(...)` + index, not `.Result`) into T12/T14.
-- **Carry-forward — T15 coverage gating (Anders, T12 review, CRITICAL):** pass `CoverageRun.Report`
+- **Carry-forward — T15 coverage gating (Architect, T12 review, CRITICAL):** pass `CoverageRun.Report`
   (even the empty reuse-missing report) **straight** to the planner (like Java `CliExecution`); do
   **NOT** gate the coverage filter on `ReportAvailable`. Java runs **zero** mutants on reuse-missing
   (empty report → covered=∅ → all `UNCOVERED`, summary `0 total`); `ReportAvailable` drives **only**
   `printReuseMessage`. Apply the DD2b `executed==0 → exit 2` gate **only** on the normal coverage path
   (reuse + `--test-command` are exempt — no fresh TRX). In the reuse / `--test-command` baseline paths,
   run the project-less executor with **cwd = test-project dir** so it still binds to `<Project>.Tests`.
-- **Carry-forward — T14/T15 mutated-file base (Anders, T13 review):** relativize `MutationSite.File`
+- **Carry-forward — T14/T15 mutated-file base (Architect, T13 review):** relativize `MutationSite.File`
   against **`copyRoot` == repo root** (the workspace-copy base) so `workerRoot / relativePath` lands on
   the copied file; T14 job construction + `CreateWorkerWorkspaces(copyRoot, …)` must share the repo
   root as the single base. T14 keeps `WorkerWorkspaces` a **`sealed class`** (resource handle, not a
-  value — Anders' ruling).
-- **Carry-forward — T15 worker test scoping (Anders, T14 review, CRITICAL):** the mutation-run executor
+  value — the Architect's ruling).
+- **Carry-forward — T15 worker test scoping (Architect, T14 review, CRITICAL):** the mutation-run executor
   must target the resolved test project by a **repo-relative** path (e.g. `dotnet test <TestProjRelPath>
   --filter …`) invoked with **cwd = worker root**, so each worker tests its **mutated copy**
   (`workerRoot/<relpath>`). An ABSOLUTE original-repo path would test the un-mutated original → every
   mutant silently **SURVIVES** (catastrophic false-negative). `--test-command` path exempt. Also:
   `MutationExecution` `using`s BOTH the pool AND `WorkerWorkspaces` (cleanup on fault); worker count =
   `Max(1, Min(jobs.Count, maxWorkers))`, passed to `CreateWorkerWorkspaces(copyRoot=repoRoot, count)`.
-- **Carry-forward — T17 robustness (Anders, T14 review, proposal-only):** `WorkerWorkspaces.TryDelete`
+- **Carry-forward — T17 robustness (Architect, T14 review, proposal-only):** `WorkerWorkspaces.TryDelete`
   could also catch `UnauthorizedAccessException` (Java's `AccessDeniedException` is an `IOException`;
   .NET's is not) → wrap as retryable; and blocking workers could use `TaskCreationOptions.LongRunning`
   (closer to `newFixedThreadPool`). Non-blocking niceties.
-- **`.gitignore` convention (Anders, T8 review):** anchor project-specific, root-scoped output dir
+- **`.gitignore` convention (Architect, T8 review):** anchor project-specific, root-scoped output dir
   names (`/coverage/`; `/artifacts/` if the .NET-8 artifacts layout is later adopted); keep genuine
   build-output names (`bin`/`obj`/`Debug`/`Release`) depth-agnostic (unanchored). No proactive sweep.
 
 ## Progress
 
-Per-task log (Dave implements → Bhaskar verifies → Anders reviews → JARVIS commits). See `git log` for commit SHAs.
+Per-task log (Implementor implements → Verifier verifies → Architect reviews → Orchestrator commits). See `git log` for commit SHAs.
 
-| Task | Status | Dave | Bhaskar | Anders |
+| Task | Status | Implementor | Verifier | Architect |
 |------|--------|------|---------|--------|
 | T1 | Done | ✅ | ✅ | ✅ |
 | T2 | Done | ✅ | ✅ | ✅ |
@@ -215,22 +215,22 @@ Per-task log (Dave implements → Bhaskar verifies → Anders reviews → JARVIS
 | T19 | Done | ✅ | ✅ | ✅ |
 | T20 | Done | — | ✅ | ✅ |
 
-**Slices:** S1 ✅ · S2 ✅ · S3 ✅ · S4 ✅ · S5 ✅ · **CI split (Option B) ✅** · **S6 (integration/acceptance) ✅** · **S7 (independent eval + remediation) ✅** · **S8 (dogfooding) ✅** — **the port is COMPLETE: implemented, fully tested, independently evaluated + remediated, dogfooded on real code, and DD5-hardened.** **T16 ✅** · **T17 ✅** (worker-scoping keystone) · **T18 ✅** (whole-tool black-box acceptance + `TestProjectFactory`) · **T19 ✅** (independent `gpt-5.6-sol` eval, fed only the Requirements) · **T20 ✅** (dogfood — zero defects; DD5 fix; re-dogfood confirmed the gap closed on real code). **S7 remediation — all 5 findings closed:** F1 `--test-command` cwd (`8cec4db`), F2 over-gen + F3/DD4 under-gen + F4 reuse-scoping (`1c21218`), F5 test-parity ADDs A1–A7 (`64507bb`). **S8 → DD5** (implicit-usings null-mutation gap) + IT-lane serialization (`8acaeae`). Suite **231 (215 unit + 16 IT — serialized, stable)**, CI green. **→ PR #6 ready for Mr. Das's review + merge to master.**
+**Slices:** S1 ✅ · S2 ✅ · S3 ✅ · S4 ✅ · S5 ✅ · **CI split (Option B) ✅** · **S6 (integration/acceptance) ✅** · **S7 (independent eval + remediation) ✅** · **S8 (dogfooding) ✅** — **the port is COMPLETE: implemented, fully tested, independently evaluated + remediated, dogfooded on real code, and DD5-hardened.** **T16 ✅** · **T17 ✅** (worker-scoping keystone) · **T18 ✅** (whole-tool black-box acceptance + `TestProjectFactory`) · **T19 ✅** (independent `gpt-5.6-sol` eval, fed only the Requirements) · **T20 ✅** (dogfood — zero defects; DD5 fix; re-dogfood confirmed the gap closed on real code). **S7 remediation — all 5 findings closed:** F1 `--test-command` cwd (`8cec4db`), F2 over-gen + F3/DD4 under-gen + F4 reuse-scoping (`1c21218`), F5 test-parity ADDs A1–A7 (`64507bb`). **S8 → DD5** (implicit-usings null-mutation gap) + IT-lane serialization (`8acaeae`). Suite **231 (215 unit + 16 IT — serialized, stable)**, CI green. **→ PR #6 ready for the developer's review + merge to master.**
 
-- **S8 dogfood outcome (T20, Bhaskar-executed on temp copies — guardrail #2 respected, no source repo written):** ran the built tool against `../crap4csharp`, self (`mutate4csharp`), `../dry4csharp` — **41 covered mutants, ALL 41 KILLED, 0 survived**, 1 uncovered correctly skipped; 9 `--scan` + 3 `--update-manifest`, all exit 0. **Zero crashes, zero false fail-fasts, coverage reconciliation held on real deterministic-path repos, worker-scoping sound (genuine kills, copies cleaned).** F2 (no spurious compound-assign null) + DD4 (value-type arrows self-exclude) validated on real code. **Production-usable.** Performance is heavy (inherent to mutation testing — per-mutant = repo copy + build + test run; use targeted/`--lines` runs). **Fidelity finding → resolved as DD5 (Mr. Das ruled (b)-narrow):** null-replacement was skipping import-dependent BCL generics (`ISet`/`List`/`SortedSet`) because the single-file `RoslynSourceCompiler` lacked the project's implicit/global usings → `TypeKind.Error` → excluded, whereas mutate4java's in-file imports resolve JDK types (so it *does* mutate stdlib returns — C# was stricter than Java). **DD5 fix:** inject the owning project's global/implicit usings as a context-only tree (usings lever only, references untouched → bounded to BCL, monotonic). Also serialized the coverage-collecting ITs (xUnit non-parallel collection) to remove a pre-existing collector-under-contention flake. A **targeted re-dogfood** will confirm `ISet`/`List` returns are now mutated on a real repo, closing S8.
+- **S8 dogfood outcome (T20, run by the Verifier on temp copies — guardrail #2 respected, no source repo written):** ran the built tool against `../crap4csharp`, self (`mutate4csharp`), `../dry4csharp` — **41 covered mutants, ALL 41 KILLED, 0 survived**, 1 uncovered correctly skipped; 9 `--scan` + 3 `--update-manifest`, all exit 0. **Zero crashes, zero false fail-fasts, coverage reconciliation held on real deterministic-path repos, worker-scoping sound (genuine kills, copies cleaned).** F2 (no spurious compound-assign null) + DD4 (value-type arrows self-exclude) validated on real code. **Production-usable.** Performance is heavy (inherent to mutation testing — per-mutant = repo copy + build + test run; use targeted/`--lines` runs). **Fidelity finding → resolved as DD5 (the developer ruled (b)-narrow):** null-replacement was skipping import-dependent BCL generics (`ISet`/`List`/`SortedSet`) because the single-file `RoslynSourceCompiler` lacked the project's implicit/global usings → `TypeKind.Error` → excluded, whereas mutate4java's in-file imports resolve JDK types (so it *does* mutate stdlib returns — C# was stricter than Java). **DD5 fix:** inject the owning project's global/implicit usings as a context-only tree (usings lever only, references untouched → bounded to BCL, monotonic). Also serialized the coverage-collecting ITs (xUnit non-parallel collection) to remove a pre-existing collector-under-contention flake. A **targeted re-dogfood** will confirm `ISet`/`List` returns are now mutated on a real repo, closing S8.
 
-- **S7 independent-eval outcome + remediation (T19):** the blind `gpt-5.6-sol` evaluator (fed ONLY the `## Requirements` section) returned "mostly functional, not fully conformant." Triage: most "non-conformance" flags were the **approved DD1/DD2/DD3 departures** (the eval was intentionally blind to them) — not defects. Five genuine findings, adjudicated by Anders against the Java oracle and ruled by Mr. Das:
+- **S7 independent-eval outcome + remediation (T19):** the blind `gpt-5.6-sol` evaluator (fed ONLY the `## Requirements` section) returned "mostly functional, not fully conformant." Triage: most "non-conformance" flags were the **approved DD1/DD2/DD3 departures** (the eval was intentionally blind to them) — not defects. Five genuine findings, adjudicated by the Architect against the Java oracle and ruled by the developer:
   1. **`--test-command` cwd inconsistency (HIGH)** — baseline ran at test-project dir, workers at repo-root copy → **FIXED** (align baseline to workspace root; +2 unit +1 causal acceptance test).
   2. **Mutation-set OVER-generation (MEDIUM):** C# null-replaced compound-assignment RHS (`+= "#"` → null); Java's `visitAssignment` is simple-`=` only → **fix:** guard emit to `SimpleAssignmentExpression`, keep `base` recursion unconditional. *(mutation-set batch)*
-  3. **Mutation-set UNDER-generation → DD4 (MEDIUM, Mr. Das RATIFIED):** expression-bodied returns (`=> expr`) got no null-replacement; block-bodied equivalents did → **fix:** scoped `VisitArrowExpressionClause` on value-returning arrow contexts (method/property-get/indexer-get/get-accessor/non-void local function/operator-conversion); **exclude** set/init/add/remove/ctor/finalizer; lambdas naturally excluded. *(mutation-set batch)*
+  3. **Mutation-set UNDER-generation → DD4 (MEDIUM, the developer RATIFIED):** expression-bodied returns (`=> expr`) got no null-replacement; block-bodied equivalents did → **fix:** scoped `VisitArrowExpressionClause` on value-returning arrow contexts (method/property-get/indexer-get/get-accessor/non-void local function/operator-conversion); **exclude** set/init/add/remove/ctor/finalizer; lambdas naturally excluded. *(mutation-set batch)*
   4. **Reuse baseline not explicitly project-scoped (LOW):** reuse path binds by cwd only → **fix:** apply explicit test-project target on the reuse baseline (DD3 consistency; cwd unchanged). *(mutation-set batch)*
-  5. **Test-parity ADDs (MEDIUM):** A1 all-killed→exit-0 + manifest (+ mixed killed/uncovered); A2 baseline-red→exit-2; A3 `--update-manifest` on red→exit-0 (tests not run); A4 `ProcessTestCommandExecutorTests` (5 Java cases: configured cmd, `WithCommand` shell override, `WithTestProject` argv, timeout→124, output-on-failure); A5 consolidated multi-operator KILLED; A6 `--lines` e2e; **A7 real mutant-timeout — guarded IT (Mr. Das chose add).** *(test-parity batch)*
+  5. **Test-parity ADDs (MEDIUM):** A1 all-killed→exit-0 + manifest (+ mixed killed/uncovered); A2 baseline-red→exit-2; A3 `--update-manifest` on red→exit-0 (tests not run); A4 `ProcessTestCommandExecutorTests` (5 Java cases: configured cmd, `WithCommand` shell override, `WithTestProject` argv, timeout→124, output-on-failure); A5 consolidated multi-operator KILLED; A6 `--lines` e2e; **A7 real mutant-timeout — guarded IT (the developer chose add).** *(test-parity batch)*
 
-- **Done — T18 carry-forwards:** `TestProjectFactory` extracted (folds in `HermeticSample`; T16+T17 refactored onto it, no weakened assertions) ✅; version-drift guard added (`TestProjectFactoryVersionDriftTests`, fast unit) ✅; spawn-exe separate-drain + §13 byte-verbatim + multi-mutant ordering + full §14 (incl. 3 DD2 arms) ✅. `--test-command` acceptance arm **intentionally omitted** (T15 unit oracle + T17 keystone already pin it — Bhaskar + Anders concur).
-- **Carry-forward — R-D flag necessity pin (Anders, T16 review, still OPEN, optional, non-blocking):** no test yet proves `-p:DeterministicSourcePaths=false` is *necessary* (the hermetic samples never set `ContinuousIntegrationBuild=true`, so the `/_/` remap never fires → the coverlet IT would stay green even if the flag were removed). A future variant writing `<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>` and asserting reconciliation still holds (ideally failing without the flag) would pin it. Deferred — candidate hardening, not a port gap.
-- **Doc-reconciliation carry-forwards (non-blocking, doc-only — Bhaskar re-flags):** (a) T12 reuse-message wording in `decisions.md` vs the Java empty-report impl; (b) T15 "test-parity note" — RESOLVED (the `## Test-parity ledger` section is present in `decisions.md`). Neither is a code defect.
+- **Done — T18 carry-forwards:** `TestProjectFactory` extracted (folds in `HermeticSample`; T16+T17 refactored onto it, no weakened assertions) ✅; version-drift guard added (`TestProjectFactoryVersionDriftTests`, fast unit) ✅; spawn-exe separate-drain + §13 byte-verbatim + multi-mutant ordering + full §14 (incl. 3 DD2 arms) ✅. `--test-command` acceptance arm **intentionally omitted** (T15 unit oracle + T17 keystone already pin it — Verifier + Architect concur).
+- **Carry-forward — R-D flag necessity pin (Architect, T16 review, still OPEN, optional, non-blocking):** no test yet proves `-p:DeterministicSourcePaths=false` is *necessary* (the hermetic samples never set `ContinuousIntegrationBuild=true`, so the `/_/` remap never fires → the coverlet IT would stay green even if the flag were removed). A future variant writing `<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>` and asserting reconciliation still holds (ideally failing without the flag) would pin it. Deferred — candidate hardening, not a port gap.
+- **Doc-reconciliation carry-forwards (non-blocking, doc-only — Verifier re-flags):** (a) T12 reuse-message wording in `decisions.md` vs the Java empty-report impl; (b) T15 "test-parity note" — RESOLVED (the `## Test-parity ledger` section is present in `decisions.md`). Neither is a code defect.
 - **Resolved — CI gating (Option B):** implemented + verified + reviewed + pushed (`ea46e67`); both CI steps green on Linux. See `decisions.md` › Environment/CI.
-- **Carry-forward — T11 `ProcessCommandExecutor` (Anders, T9 review):** `ICommandExecutor.Run` takes
+- **Carry-forward — T11 `ProcessCommandExecutor` (Architect, T9 review):** `ICommandExecutor.Run` takes
   **argv** (`command[0]` = exe) — spawn via `Process.StartInfo.FileName` + `ArgumentList`, NOT a shell
   string; **merge stderr into `Output`** (Java `redirectErrorStream(true)` analog); set `TimedOut` /
   `DurationMillis`.

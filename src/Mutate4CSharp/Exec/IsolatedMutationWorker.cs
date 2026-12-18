@@ -14,7 +14,7 @@ using Microsoft.Mutate4CSharp.Report;
 /// caller (the run planner) computes <see cref="MutationJob.SourceRelativePath"/> as
 /// <c>Path.GetRelativePath(copyRoot, site.File)</c> with <c>copyRoot</c> == the repo root the worker
 /// copies were made from, so this combine lands on the copied file — the single repo-root relative
-/// base shared with <see cref="CopiedWorkspaceManager"/> (Anders' T13 invariant).
+/// base shared with <see cref="CopiedWorkspaceManager"/> (the Architect's T13 invariant).
 /// </remarks>
 public sealed class IsolatedMutationWorker : IMutationWorker
 {

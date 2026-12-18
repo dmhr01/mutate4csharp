@@ -7,7 +7,7 @@ using Microsoft.Mutate4CSharp.Model;
 /// Faithful port of mutate4java's <c>ProcessCommandExecutor</c>: spawns an external command in a
 /// working directory and captures its <see cref="CommandResult"/> (exit code, merged output,
 /// duration, timeout flag). It implements the T9 <see cref="ICommandExecutor"/> seam and adds the
-/// timeout-bearing overload mutate4java exposes. Per Anders' T9 pin the command is a token list
+/// timeout-bearing overload mutate4java exposes. Per the Architect's T9 pin the command is a token list
 /// spawned via argv (<see cref="ProcessStartInfo.FileName"/> plus
 /// <see cref="ProcessStartInfo.ArgumentList"/>, never a shell string), with standard output and error
 /// redirected and drained asynchronously before the wait; standard error is merged into

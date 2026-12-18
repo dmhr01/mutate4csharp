@@ -8,7 +8,7 @@ using Microsoft.Mutate4CSharp.Report;
 /// Fine-grained unit tests for <see cref="IsolatedMutationWorker"/> (which mutate4java exercises only
 /// indirectly through <c>ParallelWorkerPoolTest</c>): the worker splices the site's replacement into
 /// its private copy, runs the injected executor against the worker root, classifies the outcome, and
-/// restores the original source afterwards — even when the executor throws. It also pins Anders' T13
+/// restores the original source afterwards — even when the executor throws. It also pins the Architect's T13
 /// invariant: the mutated file resolves at <c>Path.Combine(workerRoot, Path.GetRelativePath(copyRoot,
 /// site.File))</c> with <c>copyRoot</c> == the repo root.
 /// </summary>
@@ -128,7 +128,7 @@ public sealed class IsolatedMutationWorkerTests : IDisposable
 
     private Fixture CreateFixture()
     {
-        // copyRoot == the repo root the worker copy was made from (Anders' invariant).
+        // copyRoot == the repo root the worker copy was made from (the Architect's invariant).
         string copyRoot = Path.Combine(_tempDir, "repo");
         string siteFile = Path.Combine(copyRoot, "src", "Sample.cs");
         string relative = Path.GetRelativePath(copyRoot, siteFile);

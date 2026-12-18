@@ -408,7 +408,7 @@ public sealed class MainAcceptanceTests : IDisposable
     }
 
     /// <summary>
-    /// Locks Mr. Das' baseline/worker cwd-alignment ruling end-to-end: a <c>--test-command</c> whose
+    /// Locks the developer's baseline/worker cwd-alignment ruling end-to-end: a <c>--test-command</c> whose
     /// test-project path is relative to the workspace/repo root drives a clean all-killed run (exit 0
     /// with the byte-verbatim §13 report). This is CAUSAL to the fix — the custom command
     /// <c>dotnet test Sample.Tests/Sample.Tests.csproj</c> only resolves when it runs from the

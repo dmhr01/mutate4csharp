@@ -20,7 +20,7 @@ using Microsoft.Mutate4CSharp.Report;
 /// oracle (adapted to the C# target: <c>src/Demo/Sample.cs</c> paths, the <c>.cs</c> message, and the
 /// A4 absolute-path coverage key); four additional cases cover the approved DD2 fail-fast departures
 /// (no owning project, no test project, and the DD2(b) zero-executed-tests gate — plus its reuse-path
-/// exemption), and two more pin Mr. Das' baseline/worker cwd-alignment ruling (the custom
+/// exemption), and two more pin the developer's baseline/worker cwd-alignment ruling (the custom
 /// <c>--test-command</c> baseline runs at the workspace root; the default path keeps the DD3
 /// test-project directory). mutate4java's <c>moduleRootFor</c>/<c>sourceSuffix</c> pass-through tests
 /// are dropped: those methods do not exist in the C# layout (their responsibilities moved to
@@ -581,7 +581,7 @@ public sealed class CliApplicationTests : IDisposable
     }
 
     /// <summary>
-    /// Mr. Das' ruling: on the <c>--test-command</c> path the baseline runs at the workspace/repo root
+    /// The developer's ruling: on the <c>--test-command</c> path the baseline runs at the workspace/repo root
     /// — the same root the per-mutant workers copy and run in — so a cwd-relative user command resolves
     /// identically for the baseline and every mutant (not the resolved test-project directory).
     /// </summary>

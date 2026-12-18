@@ -2,14 +2,14 @@
 
 ## Feature
 
-The human provides the requirements that constitute a feature.
+The developer provides the requirements that constitute a feature.
 
 ## Delivering a feature
 
 Delivering a feature is done in Slices. Each slice is a coherent, independently verifiable increment —
 it builds and its tests pass on its own.
 
-Rarely, a slice is split further — consult the human first.
+Rarely, a slice is split further — consult the developer first.
 
 ## Designing a feature
 

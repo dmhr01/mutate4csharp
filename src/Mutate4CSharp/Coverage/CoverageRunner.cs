@@ -16,7 +16,7 @@ using Microsoft.Mutate4CSharp.Project;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>DD3 working directory (Anders, CRITICAL).</b> mutate4java's coverage command is project-less
+/// <b>DD3 working directory (Architect, CRITICAL).</b> mutate4java's coverage command is project-less
 /// (faithful to <c>mvn test</c>), but <c>dotnet test</c> binds to whatever project or <b>solution</b>
 /// sits in its working directory — a stray <c>.sln</c> would fan the run out across the whole solution,
 /// silently violating DD3 (wrong baseline + wrong coverage). The port pins the run to exactly one
