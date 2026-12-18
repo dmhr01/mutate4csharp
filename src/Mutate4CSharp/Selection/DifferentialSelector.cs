@@ -65,7 +65,7 @@ public sealed class DifferentialSelector
         // The synthetic file: fallback sites (top-level statements outside every declaration) carry no
         // manifest scope, so the changed-scope sets never mention them. Mirroring Java's tolerance of
         // its default, they are conservative-selected (treated as changed) rather than silently
-        // dropped — the S3 carry-forward from Anders' T7 review. In a target with no file: sites (the
+        // dropped — the S3 carry-forward from the Architect's T7 review. In a target with no file: sites (the
         // only shape mutate4java ever sees) this reduces to Java's exact behaviour.
         List<MutationSite> selected = analysis.Sites
             .Where(site => allScopeIds.Contains(site.ScopeId) || IsFileFallbackScope(site.ScopeId))

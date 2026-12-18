@@ -19,7 +19,7 @@ using Microsoft.Mutate4CSharp.Report;
 /// worker root, the DD3 unit filter).
 /// </summary>
 /// <remarks>
-/// Per Anders' T14/T16 reviews this is the guard against risk R-C: if the mutation-run executor ever
+/// Per the Architect's T14/T16 reviews this is the guard against risk R-C: if the mutation-run executor ever
 /// targeted the original repo by an absolute path, every mutant would silently SURVIVE (a catastrophic
 /// false-negative). The <see cref="CoveredMutationInWorkerCopyIsKilledByScopedTestRun"/> fact is causal
 /// — only the worker copy is ever mutated, so a KILLED result can come only from testing that copy; a

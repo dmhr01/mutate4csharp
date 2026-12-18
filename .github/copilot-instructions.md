@@ -2,8 +2,6 @@
 
 This file is the source of truth for any AI agent working in this repository.
 
-Address the human as **Mr. Das** (an alt of Iron Man), "Sir", or something similar.
-
 ## What this repo is
 
 `mutate4csharp` is a high-fidelity C# port of the Java tool `mutate4java` (read-only sibling at
@@ -17,7 +15,7 @@ place (`docs/decisions.md`) and cannot rot.
 ## Golden rules (guardrails)
 
 0. All agents:
-   - Crisp, high-signal communication. No verbosity; don't repeat the human's words back.
+   - Crisp, high-signal communication. No verbosity; don't repeat the developer's words back.
    - Don't assume. Don't hide confusion. Surface tradeoffs. State assumptions explicitly. If
      uncertain, ask.
    - If multiple interpretations exist, present them — don't pick silently.
@@ -28,14 +26,14 @@ place (`docs/decisions.md`) and cannot rot.
 2. **Write scope (strict).** Only write within THIS repo (`mutate4csharp`). `../mutate4java` and every
    other sibling repo are strictly READ-ONLY reference material — never create, modify, or delete
    anything outside this repo.
-3. Separation of duties (strict). Do not cross lanes: Anders designs, Dave codes, Bhaskar verifies,
-   JARVIS orchestrates, Mr. Das decides.
+3. Separation of duties (strict). Do not cross roles: the Architect designs, the Implementor
+   implements, the Verifier verifies, the Orchestrator coordinates, and the developer makes final decisions.
 4. Never touch `master`. Work on a branch named `vibe/<feature_name>`. `master` is a protected branch
    on the remote (`microsoft/mutate4csharp`): direct pushes are blocked and every change — including
    doc/seed changes — must land via a pull request.
 5. Never deploy.
-6. Stop and ask when a task needs a product/architecture decision. That call belongs to Mr. Das.
-7. Mr. Das can invoke any agent on demand.
+6. Stop and ask the developer when a task needs a product or architecture decision.
+7. The developer can invoke any agent on demand.
 8. Tests are fidelity-first: every `mutate4java` test has a faithful C# counterpart asserting the same
    behavior. Beyond parity, add fine-grained unit tests for business logic and integration tests only
    for critical paths — don't overdo it. Avoid timing-sensitive tests.

@@ -138,7 +138,7 @@ public sealed class WorkerWorkspacesTests : IDisposable
     /// <see cref="IOException"/> that wraps it, so <see cref="WorkerCleanup.DeleteWithRetries"/> retries
     /// it the same way as a sharing violation. This has no mutate4java oracle (Java's
     /// <c>AccessDeniedException</c> is already an <c>IOException</c>); it pins the C# ecosystem
-    /// adaptation (Anders' T14 proposal).
+    /// adaptation (the Architect's T14 proposal).
     /// </summary>
     [Fact]
     [Trait("type", "UnitTests")]

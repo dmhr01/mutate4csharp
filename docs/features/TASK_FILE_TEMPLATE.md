@@ -4,7 +4,7 @@
 
 ## Requirements
 
-[Crisp summary of the requirements provided by the human]
+[Crisp summary of the requirements provided by the developer]
 
 ## Design Options (Ox)
 

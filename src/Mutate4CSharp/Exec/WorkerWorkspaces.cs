@@ -8,7 +8,7 @@ namespace Microsoft.Mutate4CSharp.Exec;
 /// </summary>
 /// <remarks>
 /// mutate4java's <c>WorkerWorkspaces</c> is a <c>record</c>, but the C# port keeps it a
-/// <c>sealed class</c> (Anders' T13 ruling): it is a reference-identity resource handle, not a value,
+/// <c>sealed class</c> (the Architect's T13 ruling): it is a reference-identity resource handle, not a value,
 /// so a record over its <see cref="IReadOnlyList{T}"/> / handle fields would emit a misleading
 /// reference-based <c>Equals</c> nobody should call. The full cleanup decomposition — the retrying
 /// <see cref="WorkerCleanup"/> / <see cref="WorkerDirectoryDelete"/> / <see cref="WorkerWorkspaceCloser"/>
@@ -90,7 +90,7 @@ public sealed class WorkerWorkspaces : IDisposable
             // artifact) that can surface the still-locked tree as a permission denial rather than a
             // sharing violation. Java's AccessDeniedException extends IOException and is retried; the
             // .NET UnauthorizedAccessException does not, so normalize it to the same retryable
-            // IOException (Anders' T14 proposal) — DeleteWithRetries then tolerates it identically.
+            // IOException (the Architect's T14 proposal) — DeleteWithRetries then tolerates it identically.
             return new IOException(ex.Message, ex);
         }
     }

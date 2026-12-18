@@ -17,7 +17,7 @@ using Microsoft.Mutate4CSharp.Project;
 /// that reads covered (hits &gt; 0), a line it never executes reads uncovered, and the DD2(b)
 /// executed-test count is positive. Unlike the synthetic-XML unit tests (<c>CoverageRunnerTests</c>,
 /// <c>CoberturaLineCoverageParserTests</c>), this proves the coverlet → Cobertura → A4-keying adapter
-/// works on a live run — the reconciliation Anders' T8 review flagged as the one thing synthetic XML
+/// works on a live run — the reconciliation the Architect's T8 review flagged as the one thing synthetic XML
 /// cannot verify. There is no Java oracle (mutate4java used JaCoCo); this validates the C#/coverlet
 /// ecosystem adapter, which is the point of slice S6. The class is tagged
 /// <c>[Trait("type", "IntegrationTests")]</c> so DD3 excludes it from the fast unit run and it stays
